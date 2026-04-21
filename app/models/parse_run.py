@@ -10,6 +10,7 @@ from app.models.mixins import Base, CreatedUpdatedMixin, UUIDMixin
 class ParseRun(UUIDMixin, CreatedUpdatedMixin, Base):
     __tablename__ = "parse_runs"
 
+    parse_type: Mapped[str] = mapped_column(String(20), nullable=False, default="hh")
     status: Mapped[str] = mapped_column(String(20), default="pending")
     started_at: Mapped[datetime | None] = mapped_column(TIMESTAMP(timezone=True))
     finished_at: Mapped[datetime | None] = mapped_column(TIMESTAMP(timezone=True))

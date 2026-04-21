@@ -47,3 +47,5 @@ class CompanyStat(BaseModel):
 class Summary(BaseModel):
     total_vacancies: int
     with_salary: int
+    hh_vacancies: int
+    telegram_vacancies: int

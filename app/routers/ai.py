@@ -13,6 +13,7 @@ CHART_SENTINEL = "\x00CHART\x00"
 
 class ChatRequest(BaseModel):
     question: str
+    source: str = "all"
 
 
 @router.post("/chat")
@@ -22,7 +23,7 @@ async def chat(payload: ChatRequest, db: DbDep, current_user: CurrentUser):
         chart_json: str | None = None
 
         try:
-            async for chunk in stream_answer(payload.question, db):
+            async for chunk in stream_answer(payload.question, db, payload.source):
                 if chunk.startswith(CHART_SENTINEL):
                     chart_json = chunk[len(CHART_SENTINEL):]
                 else:

@@ -1,38 +1,95 @@
 import asyncio
+import logging
 from datetime import datetime, timezone
+from uuid import UUID
 
 from celery import Celery
+from celery.exceptions import SoftTimeLimitExceeded
 from celery.schedules import crontab
+from celery.signals import worker_process_init, worker_process_shutdown
 from sqlalchemy import select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from app.core.config import settings
+
+logger = logging.getLogger(__name__)
 
 celery_app = Celery("tasks", broker=settings.REDIS_URL, backend=settings.REDIS_URL)
 
 celery_app.conf.beat_schedule = {
     "parse-hh-daily": {
         "task": "app.tasks.run_parse",
-        "schedule": crontab(hour=3, minute=0),
+        "schedule": crontab(hour=0, minute=0),
+    },
+    "parse-tg-every-6-hours": {
+        "task": "app.tasks.run_tg_parse",
+        "schedule": crontab(minute=0, hour="*/6"),
     },
 }
 celery_app.conf.timezone = "Asia/Almaty"
 
+_worker_loop: asyncio.AbstractEventLoop | None = None
 
-@celery_app.task(name="app.tasks.run_parse")
+
+@worker_process_init.connect
+def init_worker_loop(**kwargs):
+    global _worker_loop
+    _worker_loop = asyncio.new_event_loop()
+    asyncio.set_event_loop(_worker_loop)
+
+
+@worker_process_shutdown.connect
+def shutdown_worker_loop(**kwargs):
+    global _worker_loop
+    if _worker_loop and not _worker_loop.is_closed():
+        _worker_loop.close()
+
+
+def _run(coro):
+    loop = _worker_loop or asyncio.get_event_loop()
+    return loop.run_until_complete(coro)
+
+
+@celery_app.task(name="app.tasks.run_parse", soft_time_limit=1800, time_limit=2100)
 def run_parse():
-    asyncio.run(_parse())
+    try:
+        _run(_parse())
+    except SoftTimeLimitExceeded:
+        _run(_fail_all_running("hh", "HH parse exceeded time limit (30 min)"))
+        raise
 
 
-async def _parse():
+@celery_app.task(name="app.tasks.run_tg_parse", soft_time_limit=3600, time_limit=3900)
+def run_tg_parse():
+    try:
+        _run(_parse_tg())
+    except SoftTimeLimitExceeded:
+        _run(_fail_all_running("telegram", "TG parse exceeded time limit (60 min)"))
+        raise
+
+
+async def _fail_all_running(parse_type: str, error: str) -> None:
     from app.core.db import SessionLocal
     from app.models.parse_run import ParseRun
-    from app.models.vacancy import Vacancy
-    from app.services.hh import fetch_all_tech_vacancies
+
+    async with SessionLocal() as db:
+        await db.execute(
+            update(ParseRun)
+            .where(ParseRun.status == "running", ParseRun.parse_type == parse_type)
+            .values(status="failed", finished_at=datetime.now(timezone.utc), error=error)
+        )
+        await db.commit()
+
+
+async def _acquire_parse_run(parse_type: str) -> UUID | None:
+    from app.core.db import SessionLocal
+    from app.models.parse_run import ParseRun
 
     async with SessionLocal() as db:
         running_result = await db.execute(
-            select(ParseRun).where(ParseRun.status == "running").order_by(ParseRun.started_at.desc())
+            select(ParseRun)
+            .where(ParseRun.status == "running", ParseRun.parse_type == parse_type)
+            .order_by(ParseRun.started_at.desc())
         )
         running_runs = list(running_result.scalars())
 
@@ -42,47 +99,86 @@ async def _parse():
                 stale_run.finished_at = datetime.now(timezone.utc)
                 stale_run.error = "Marked failed automatically: stale running parse"
 
-        active_running = [
-            run for run in running_runs
-            if run.status == "running"
-        ]
+        active_running = [run for run in running_runs if run.status == "running"]
         if active_running:
             await db.commit()
-            return
+            return None
 
-        run = ParseRun(status="running", started_at=datetime.now(timezone.utc))
+        run = ParseRun(parse_type=parse_type, status="running", started_at=datetime.now(timezone.utc))
         db.add(run)
         await db.commit()
         await db.refresh(run)
-        run_id = run.id
+        return run.id
+
+
+async def _finish_parse_run(run_id: UUID, *, status: str, vacancies_fetched: int = 0, error: str | None = None) -> None:
+    from app.core.db import SessionLocal
+    from app.models.parse_run import ParseRun
+
+    async with SessionLocal() as db:
+        values: dict[str, object] = {
+            "status": status,
+            "finished_at": datetime.now(timezone.utc),
+        }
+        if status == "done":
+            values["vacancies_fetched"] = vacancies_fetched
+            values["error"] = None
+        else:
+            values["error"] = error
+
+        await db.execute(update(ParseRun).where(ParseRun.id == run_id).values(**values))
+        await db.commit()
+
+
+async def _upsert_vacancies(vacancies: list[dict]) -> None:
+    from app.core.db import SessionLocal
+    from app.models.vacancy import Vacancy
+
+    async with SessionLocal() as db:
+        for vacancy in vacancies:
+            stmt = pg_insert(Vacancy).values(**vacancy).on_conflict_do_update(
+                index_elements=["source", "source_id"],
+                index_where=Vacancy.source_id.is_not(None),
+                set_={key: vacancy[key] for key in vacancy if key != "source_id"},
+            )
+            await db.execute(stmt)
+        await db.commit()
+
+
+async def _parse():
+    from app.services.hh import fetch_all_tech_vacancies
+
+    run_id = await _acquire_parse_run("hh")
+    if run_id is None:
+        logger.info("Skipping HH parse: another HH parse run is already active")
+        return
 
     try:
         vacancies = await fetch_all_tech_vacancies()
-
-        async with SessionLocal() as db:
-            for v in vacancies:
-                stmt = pg_insert(Vacancy).values(**v).on_conflict_do_update(
-                    index_elements=["hh_id"],
-                    set_={k: v[k] for k in v if k != "hh_id"},
-                )
-                await db.execute(stmt)
-            await db.execute(
-                update(ParseRun)
-                .where(ParseRun.id == run_id)
-                .values(
-                    status="done",
-                    finished_at=datetime.now(timezone.utc),
-                    vacancies_fetched=len(vacancies),
-                )
-            )
-            await db.commit()
+        for vacancy in vacancies:
+            vacancy["source"] = "hh"
+            vacancy["source_id"] = vacancy["hh_id"]
+            vacancy["tg_channel"] = None
+        await _upsert_vacancies(vacancies)
+        await _finish_parse_run(run_id, status="done", vacancies_fetched=len(vacancies))
 
     except Exception as e:
-        async with SessionLocal() as db:
-            await db.execute(
-                update(ParseRun)
-                .where(ParseRun.id == run_id)
-                .values(status="failed", finished_at=datetime.now(timezone.utc), error=str(e))
-            )
-            await db.commit()
+        await _finish_parse_run(run_id, status="failed", error=str(e))
+        raise
+
+
+async def _parse_tg():
+    from app.services.tg_parser import fetch_tg_vacancies
+
+    run_id = await _acquire_parse_run("telegram")
+    if run_id is None:
+        logger.info("Skipping Telegram parse: another Telegram parse run is already active")
+        return
+
+    try:
+        vacancies = await fetch_tg_vacancies()
+        await _upsert_vacancies(vacancies)
+        await _finish_parse_run(run_id, status="done", vacancies_fetched=len(vacancies))
+    except Exception as e:
+        await _finish_parse_run(run_id, status="failed", error=str(e))
         raise

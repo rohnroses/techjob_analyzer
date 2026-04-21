@@ -19,6 +19,7 @@ def _salary_case_sql() -> str:
 
 def _build_vacancy_filters(
     *,
+    source: str | None = None,
     region: str | None = None,
     skill: str | None = None,
     category: str | None = None,
@@ -28,6 +29,9 @@ def _build_vacancy_filters(
     clauses: list[str] = []
     params: dict = {}
 
+    if source and source != "all":
+        clauses.append("AND source = :source")
+        params["source"] = source
     if region:
         clauses.append("AND area_name = :region")
         params["region"] = region
@@ -57,11 +61,13 @@ def _build_vacancy_filters(
 async def _fetch_skill_counts(
     db: AsyncSession,
     *,
+    source: str | None = None,
     region: str | None = None,
     experience: str | None = None,
     employment: str | None = None,
 ) -> list[dict]:
     filters_sql, params = _build_vacancy_filters(
+        source=source,
         region=region,
         experience=experience,
         employment=employment,
@@ -81,11 +87,13 @@ async def _fetch_skill_counts(
 async def _fetch_salary_rows(
     db: AsyncSession,
     *,
+    source: str | None = None,
     region: str | None = None,
     experience: str | None = None,
     employment: str | None = None,
 ) -> list[dict]:
     filters_sql, params = _build_vacancy_filters(
+        source=source,
         region=region,
         experience=experience,
         employment=employment,
@@ -125,6 +133,7 @@ def _filter_by_category(rows: list[dict], category: str | None) -> list[dict]:
 async def get_top_skills(
     db: AsyncSession,
     limit: int = 20,
+    source: str | None = None,
     category: str | None = None,
     region: str | None = None,
     experience: str | None = None,
@@ -132,6 +141,7 @@ async def get_top_skills(
 ) -> list[dict]:
     rows = await _fetch_skill_counts(
         db,
+        source=source,
         region=region,
         experience=experience,
         employment=employment,
@@ -142,12 +152,14 @@ async def get_top_skills(
 async def get_skill_breakdown(
     db: AsyncSession,
     limit_per_category: int = 8,
+    source: str | None = None,
     region: str | None = None,
     experience: str | None = None,
     employment: str | None = None,
 ) -> list[dict]:
     rows = await _fetch_skill_counts(
         db,
+        source=source,
         region=region,
         experience=experience,
         employment=employment,
@@ -172,6 +184,7 @@ async def get_skill_breakdown(
 async def get_salary_by_skill(
     db: AsyncSession,
     limit: int = 15,
+    source: str | None = None,
     category: str | None = None,
     region: str | None = None,
     experience: str | None = None,
@@ -179,6 +192,7 @@ async def get_salary_by_skill(
 ) -> list[dict]:
     rows = await _fetch_salary_rows(
         db,
+        source=source,
         region=region,
         experience=experience,
         employment=employment,
@@ -188,6 +202,7 @@ async def get_salary_by_skill(
 
 async def get_monthly_trends(
     db: AsyncSession,
+    source: str | None = None,
     region: str | None = None,
     skill: str | None = None,
     category: str | None = None,
@@ -195,6 +210,7 @@ async def get_monthly_trends(
     employment: str | None = None,
 ) -> list[dict]:
     filters_sql, params = _build_vacancy_filters(
+        source=source,
         region=region,
         skill=skill,
         category=category,
@@ -219,12 +235,14 @@ async def get_monthly_trends(
 async def get_region_stats(
     db: AsyncSession,
     limit: int = 12,
+    source: str | None = None,
     skill: str | None = None,
     category: str | None = None,
     experience: str | None = None,
     employment: str | None = None,
 ) -> list[dict]:
     filters_sql, params = _build_vacancy_filters(
+        source=source,
         skill=skill,
         category=category,
         experience=experience,
@@ -259,12 +277,14 @@ async def get_region_stats(
 
 async def get_experience_distribution(
     db: AsyncSession,
+    source: str | None = None,
     region: str | None = None,
     skill: str | None = None,
     category: str | None = None,
     employment: str | None = None,
 ) -> list[dict]:
     filters_sql, params = _build_vacancy_filters(
+        source=source,
         region=region,
         skill=skill,
         category=category,
@@ -284,12 +304,14 @@ async def get_experience_distribution(
 
 async def get_employment_distribution(
     db: AsyncSession,
+    source: str | None = None,
     region: str | None = None,
     skill: str | None = None,
     category: str | None = None,
     experience: str | None = None,
 ) -> list[dict]:
     filters_sql, params = _build_vacancy_filters(
+        source=source,
         region=region,
         skill=skill,
         category=category,
@@ -310,6 +332,7 @@ async def get_employment_distribution(
 async def get_company_stats(
     db: AsyncSession,
     limit: int = 12,
+    source: str | None = None,
     region: str | None = None,
     skill: str | None = None,
     category: str | None = None,
@@ -317,6 +340,7 @@ async def get_company_stats(
     employment: str | None = None,
 ) -> list[dict]:
     filters_sql, params = _build_vacancy_filters(
+        source=source,
         region=region,
         skill=skill,
         category=category,
@@ -351,14 +375,28 @@ async def get_company_stats(
     ]
 
 
-async def get_summary(db: AsyncSession) -> dict:
-    total = await db.execute(select(func.count()).select_from(Vacancy))
+async def get_summary(db: AsyncSession, source: str | None = None) -> dict:
+    total_stmt = select(func.count()).select_from(Vacancy)
+    salary_stmt = select(func.count()).select_from(Vacancy).where(
+        (Vacancy.salary_from.isnot(None)) | (Vacancy.salary_to.isnot(None))
+    )
+    if source and source != "all":
+        total_stmt = total_stmt.where(Vacancy.source == source)
+        salary_stmt = salary_stmt.where(Vacancy.source == source)
+
+    total = await db.execute(total_stmt)
     with_salary = await db.execute(
-        select(func.count()).select_from(Vacancy).where(
-            (Vacancy.salary_from.isnot(None)) | (Vacancy.salary_to.isnot(None))
-        )
+        salary_stmt
+    )
+    hh_total = await db.execute(
+        select(func.count()).select_from(Vacancy).where(Vacancy.source == "hh")
+    )
+    tg_total = await db.execute(
+        select(func.count()).select_from(Vacancy).where(Vacancy.source == "telegram")
     )
     return {
         "total_vacancies": total.scalar(),
         "with_salary": with_salary.scalar(),
+        "hh_vacancies": hh_total.scalar(),
+        "telegram_vacancies": tg_total.scalar(),
     }

@@ -10,7 +10,10 @@ from app.models.mixins import Base, CreatedUpdatedMixin, UUIDMixin
 class Vacancy(UUIDMixin, CreatedUpdatedMixin, Base):
     __tablename__ = "vacancies"
 
-    hh_id: Mapped[str] = mapped_column(String(50), unique=True, nullable=False, index=True)
+    source: Mapped[str] = mapped_column(String(20), nullable=False, default="hh")
+    source_id: Mapped[str | None] = mapped_column(String(100))
+    tg_channel: Mapped[str | None] = mapped_column(String(100))
+    hh_id: Mapped[str | None] = mapped_column(String(50), nullable=True, index=True)
     title: Mapped[str] = mapped_column(String(500), nullable=False)
     company: Mapped[str | None] = mapped_column(String(500))
     salary_from: Mapped[int | None] = mapped_column(Integer)

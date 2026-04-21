@@ -15,6 +15,8 @@ services:
         condition: service_healthy
     volumes:
       - .:/app
+      - app_venv:/app/.venv
+      - tg_session:/app/data
     command: sh -c "alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload"
 
   celery_worker:
@@ -30,6 +32,8 @@ services:
         condition: service_healthy
     volumes:
       - .:/app
+      - app_venv:/app/.venv
+      - tg_session:/app/data
     command: celery -A app.tasks worker --loglevel=info
 
   celery_beat:
@@ -45,6 +49,7 @@ services:
         condition: service_healthy
     volumes:
       - .:/app
+      - app_venv:/app/.venv
     command: celery -A app.tasks beat --loglevel=info
 
   db:
@@ -69,4 +74,6 @@ services:
       retries: 5
 
 volumes:
+  app_venv:
   pgdata:
+  tg_session:

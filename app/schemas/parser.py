@@ -3,6 +3,7 @@ from pydantic import BaseModel
 
 class ParseRunOut(BaseModel):
     id: int
+    parse_type: str
     status: str
     vacancies_fetched: int
     error: str | None

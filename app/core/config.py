@@ -15,6 +15,17 @@ class Settings(BaseSettings):
 
     HH_API_BASE: str = "https://api.hh.ru"
     HH_AREA_KAZAKHSTAN: int = 160
+    TELEGRAM_API_ID: int = 0
+    TELEGRAM_API_HASH: str = ""
+    TELEGRAM_SESSION_PATH: str = "/app/data/tg_session"
+    TELEGRAM_CHANNELS: list[str] = [
+        "@workitkz",
+        "@devkz_jobs",
+        "@it_jobs_kz",
+        "@ml_jobs_kz",
+        "@itvacancykz",
+        "@jobkz_1",
+    ]
 
 
 settings = Settings()
