@@ -1,7 +1,24 @@
+import csv
+import io
+
 from fastapi import APIRouter, Query
+from fastapi.responses import StreamingResponse
 
 from app.deps import CurrentUser, DbDep
-from app.schemas.analytics import CompanyStat, LabeledCount, MonthlyTrend, RegionStat, SalaryBySkill, SkillCount, SkillGroup, Summary
+from app.schemas.analytics import (
+    CompanyStat,
+    LabeledCount,
+    MonthlyTrend,
+    RegionStat,
+    SalaryBucket,
+    SalaryBySkill,
+    SkillCard,
+    SkillCompareItem,
+    SkillCount,
+    SkillGroup,
+    Summary,
+    TrendingSkill,
+)
 from app.services.analytics import (
     get_company_stats,
     get_employment_distribution,
@@ -9,9 +26,13 @@ from app.services.analytics import (
     get_monthly_trends,
     get_region_stats,
     get_salary_by_skill,
+    get_salary_histogram,
     get_skill_breakdown,
+    get_skill_card,
+    get_skills_compare,
     get_summary,
     get_top_skills,
+    get_trending_skills,
 )
 
 router = APIRouter(prefix="/analytics", tags=["analytics"])
@@ -56,6 +77,18 @@ async def salary_by_skill(
     employment: str | None = Query(default=None),
 ):
     return await get_salary_by_skill(db, limit, source, category, region, experience, employment)
+
+
+@router.get("/salary-histogram", response_model=list[SalaryBucket])
+async def salary_histogram(
+    db: DbDep,
+    current_user: CurrentUser,
+    source: str = Query(default="all", pattern="^(all|hh|telegram)$"),
+    region: str | None = Query(default=None),
+    experience: str | None = Query(default=None),
+    employment: str | None = Query(default=None),
+):
+    return await get_salary_histogram(db, source, region, experience, employment)
 
 
 @router.get("/trends", response_model=list[MonthlyTrend])
@@ -127,6 +160,46 @@ async def companies(
     return await get_company_stats(db, limit, source, region, skill, category, experience, employment)
 
 
+@router.get("/skills/compare", response_model=list[SkillCompareItem])
+async def compare_skills(
+    db: DbDep,
+    current_user: CurrentUser,
+    skills: str = Query(description="Навыки через запятую, например: Python,Go,Java"),
+    source: str = Query(default="all", pattern="^(all|hh|telegram)$"),
+):
+    from fastapi import HTTPException
+    skill_list = [s.strip() for s in skills.split(",") if s.strip()]
+    if len(skill_list) < 2:
+        raise HTTPException(status_code=400, detail="Укажите минимум 2 навыка через запятую")
+    if len(skill_list) > 8:
+        raise HTTPException(status_code=400, detail="Максимум 8 навыков за один запрос")
+    return await get_skills_compare(db, skill_list, source)
+
+
+@router.get("/skills/trending", response_model=list[TrendingSkill])
+async def trending_skills(
+    db: DbDep,
+    current_user: CurrentUser,
+    source: str = Query(default="all", pattern="^(all|hh|telegram)$"),
+    limit: int = Query(15, le=30),
+):
+    return await get_trending_skills(db, source, limit)
+
+
+@router.get("/skill/{skill_name}", response_model=SkillCard)
+async def skill_card(
+    skill_name: str,
+    db: DbDep,
+    current_user: CurrentUser,
+    source: str = Query(default="all", pattern="^(all|hh|telegram)$"),
+):
+    from fastapi import HTTPException
+    from app.services.skill_taxonomy import SKILL_CATEGORY_MAP
+    if skill_name not in SKILL_CATEGORY_MAP:
+        raise HTTPException(status_code=404, detail=f"Skill '{skill_name}' not found in taxonomy")
+    return await get_skill_card(db, skill_name, source)
+
+
 @router.get("/summary", response_model=Summary)
 async def summary(
     db: DbDep,
@@ -134,3 +207,46 @@ async def summary(
     source: str = Query(default="all", pattern="^(all|hh|telegram)$"),
 ):
     return await get_summary(db, source)
+
+
+@router.get("/export.csv")
+async def export_csv(
+    db: DbDep,
+    current_user: CurrentUser,
+    source: str = Query(default="all", pattern="^(all|hh|telegram)$"),
+    category: str | None = Query(default=None),
+    region: str | None = Query(default=None),
+    experience: str | None = Query(default=None),
+    employment: str | None = Query(default=None),
+):
+    skills = await get_top_skills(db, limit=50, source=source, category=category,
+                                  region=region, experience=experience, employment=employment)
+    salaries = await get_salary_by_skill(db, limit=50, source=source, category=category,
+                                         region=region, experience=experience, employment=employment)
+    salary_map = {row["skill"]: row for row in salaries}
+
+    output = io.StringIO()
+    writer = csv.writer(output)
+    writer.writerow([
+        "skill", "vacancy_count", "avg_salary_kzt", "median_salary_kzt",
+        "min_salary_kzt", "max_salary_kzt", "salary_vacancy_count",
+    ])
+    for row in skills:
+        skill = row["skill"]
+        sal = salary_map.get(skill, {})
+        writer.writerow([
+            skill,
+            row["count"],
+            sal.get("avg_salary_kzt", ""),
+            sal.get("median_salary_kzt", ""),
+            sal.get("min_salary_kzt", ""),
+            sal.get("max_salary_kzt", ""),
+            sal.get("vacancy_count", ""),
+        ])
+
+    output.seek(0)
+    return StreamingResponse(
+        iter([output.getvalue()]),
+        media_type="text/csv",
+        headers={"Content-Disposition": "attachment; filename=it_market_kz.csv"},
+    )

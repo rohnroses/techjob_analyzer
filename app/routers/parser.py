@@ -1,14 +1,89 @@
+import asyncio
+import json
+import uuid
+
+from fastapi import APIRouter, HTTPException
+from fastapi.responses import StreamingResponse
 from sqlalchemy import desc, select
 
-from app.deps import CurrentUser, DbDep
+from app.deps import AdminUser, CurrentUser, DbDep
 from app.models import ParseRun
-from app.schemas.parser import ParseRunOut
-from fastapi import APIRouter
+from app.schemas.parser import ParseRunOut, TriggerResponse
 
 router = APIRouter(prefix="/parser", tags=["parser"])
+
+STREAM_POLL_INTERVAL = 3  # секунды между проверками
+STREAM_TIMEOUT = 7200     # максимум 2 часа
 
 
 @router.get("/runs", response_model=list[ParseRunOut])
 async def get_runs(db: DbDep, current_user: CurrentUser):
     result = await db.execute(select(ParseRun).order_by(desc(ParseRun.datetime_created)).limit(20))
     return result.scalars().all()
+
+
+@router.post("/trigger/{parse_type}", response_model=TriggerResponse)
+async def trigger_parse(parse_type: str, admin: AdminUser, db: DbDep):
+    if parse_type not in ("hh", "telegram"):
+        raise HTTPException(status_code=400, detail="parse_type must be 'hh' or 'telegram'")
+
+    from datetime import datetime, timezone
+    from app.tasks import run_parse_with_id, run_tg_parse_with_id
+
+    run = ParseRun(
+        parse_type=parse_type,
+        status="running",
+        started_at=datetime.now(timezone.utc),
+    )
+    db.add(run)
+    await db.commit()
+    await db.refresh(run)
+
+    run_id_str = str(run.id)
+    if parse_type == "hh":
+        task = run_parse_with_id.delay(run_id_str)
+    else:
+        task = run_tg_parse_with_id.delay(run_id_str)
+
+    return TriggerResponse(task_id=task.id, run_id=run.id, status="queued")
+
+
+@router.get("/runs/{run_id}/stream")
+async def stream_run_status(run_id: str, db: DbDep, current_user: CurrentUser):
+    try:
+        uid = uuid.UUID(run_id)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid run_id")
+
+    async def generator():
+        elapsed = 0
+        while elapsed < STREAM_TIMEOUT:
+            await db.expire_all()  # сбрасываем кэш сессии чтобы видеть свежие данные
+            result = await db.execute(select(ParseRun).where(ParseRun.id == uid))
+            run = result.scalar_one_or_none()
+
+            if not run:
+                yield f"data: {json.dumps({'error': 'run not found'})}\n\n"
+                return
+
+            payload = {
+                "status": run.status,
+                "elapsed": elapsed,
+                "vacancies_fetched": run.vacancies_fetched,
+                "error": run.error,
+            }
+            yield f"data: {json.dumps(payload)}\n\n"
+
+            if run.status in ("done", "failed"):
+                return
+
+            await asyncio.sleep(STREAM_POLL_INTERVAL)
+            elapsed += STREAM_POLL_INTERVAL
+
+        yield f"data: {json.dumps({'status': 'timeout', 'elapsed': elapsed})}\n\n"
+
+    return StreamingResponse(
+        generator(),
+        media_type="text/event-stream",
+        headers={"X-Accel-Buffering": "no", "Cache-Control": "no-cache"},
+    )

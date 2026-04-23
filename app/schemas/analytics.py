@@ -20,7 +20,15 @@ class SkillGroup(BaseModel):
 class SalaryBySkill(BaseModel):
     skill: str
     avg_salary_kzt: int
+    median_salary_kzt: int
+    min_salary_kzt: int
+    max_salary_kzt: int
     vacancy_count: int
+
+
+class SalaryBucket(BaseModel):
+    bucket: str
+    count: int
 
 
 class MonthlyTrend(BaseModel):
@@ -49,3 +57,42 @@ class Summary(BaseModel):
     with_salary: int
     hh_vacancies: int
     telegram_vacancies: int
+
+
+class SkillSalary(BaseModel):
+    avg_salary_kzt: int
+    median_salary_kzt: int
+    min_salary_kzt: int
+    max_salary_kzt: int
+    vacancy_count: int
+
+
+class SkillCompareItem(BaseModel):
+    skill: str
+    category: str | None
+    vacancy_count: int
+    avg_salary_kzt: int | None
+    median_salary_kzt: int | None
+    monthly_trend: list[MonthlyTrend]
+
+
+class TrendingSkill(BaseModel):
+    skill: str
+    category: str | None
+    current_count: int
+    previous_count: int
+    delta: int
+    delta_pct: float
+
+
+class SkillCard(BaseModel):
+    skill: str
+    category: str | None
+    total_vacancies: int
+    salary: SkillSalary | None
+    top_regions: list[RegionStat]
+    top_companies: list[CompanyStat]
+    experience_distribution: list[LabeledCount]
+    employment_distribution: list[LabeledCount]
+    monthly_trend: list[MonthlyTrend]
+    related_skills: list[SkillCount]

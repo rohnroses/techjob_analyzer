@@ -21,9 +21,9 @@ celery_app.conf.beat_schedule = {
         "task": "app.tasks.run_parse",
         "schedule": crontab(hour=0, minute=0),
     },
-    "parse-tg-every-6-hours": {
+    "parse-tg-twice-daily": {
         "task": "app.tasks.run_tg_parse",
-        "schedule": crontab(minute=0, hour="*/6"),
+        "schedule": crontab(minute=0, hour="0,12"),
     },
 }
 celery_app.conf.timezone = "Asia/Almaty"
@@ -68,8 +68,26 @@ def run_tg_parse():
         raise
 
 
+@celery_app.task(name="app.tasks.run_parse_with_id", soft_time_limit=1800, time_limit=2100)
+def run_parse_with_id(run_id: str):
+    try:
+        _run(_parse(run_id=UUID(run_id)))
+    except SoftTimeLimitExceeded:
+        _run(_fail_run(UUID(run_id), "HH parse exceeded time limit (30 min)"))
+        raise
+
+
+@celery_app.task(name="app.tasks.run_tg_parse_with_id", soft_time_limit=3600, time_limit=3900)
+def run_tg_parse_with_id(run_id: str):
+    try:
+        _run(_parse_tg(run_id=UUID(run_id)))
+    except SoftTimeLimitExceeded:
+        _run(_fail_run(UUID(run_id), "TG parse exceeded time limit (60 min)"))
+        raise
+
+
 async def _fail_all_running(parse_type: str, error: str) -> None:
-    from app.core.db import SessionLocal
+    from app.core.db import CelerySessionLocal as SessionLocal
     from app.models.parse_run import ParseRun
 
     async with SessionLocal() as db:
@@ -82,7 +100,7 @@ async def _fail_all_running(parse_type: str, error: str) -> None:
 
 
 async def _acquire_parse_run(parse_type: str) -> UUID | None:
-    from app.core.db import SessionLocal
+    from app.core.db import CelerySessionLocal as SessionLocal
     from app.models.parse_run import ParseRun
 
     async with SessionLocal() as db:
@@ -112,7 +130,7 @@ async def _acquire_parse_run(parse_type: str) -> UUID | None:
 
 
 async def _finish_parse_run(run_id: UUID, *, status: str, vacancies_fetched: int = 0, error: str | None = None) -> None:
-    from app.core.db import SessionLocal
+    from app.core.db import CelerySessionLocal as SessionLocal
     from app.models.parse_run import ParseRun
 
     async with SessionLocal() as db:
@@ -130,28 +148,41 @@ async def _finish_parse_run(run_id: UUID, *, status: str, vacancies_fetched: int
         await db.commit()
 
 
+UPSERT_BATCH_SIZE = 200
+
+
 async def _upsert_vacancies(vacancies: list[dict]) -> None:
-    from app.core.db import SessionLocal
+    from app.core.db import CelerySessionLocal as SessionLocal
     from app.models.vacancy import Vacancy
 
     async with SessionLocal() as db:
-        for vacancy in vacancies:
-            stmt = pg_insert(Vacancy).values(**vacancy).on_conflict_do_update(
+        for i in range(0, len(vacancies), UPSERT_BATCH_SIZE):
+            batch = vacancies[i : i + UPSERT_BATCH_SIZE]
+            stmt = pg_insert(Vacancy).values(batch).on_conflict_do_update(
                 index_elements=["source", "source_id"],
                 index_where=Vacancy.source_id.is_not(None),
-                set_={key: vacancy[key] for key in vacancy if key != "source_id"},
+                set_={
+                    col: pg_insert(Vacancy).excluded[col]
+                    for col in batch[0]
+                    if col not in ("source_id", "source")
+                },
             )
             await db.execute(stmt)
         await db.commit()
 
 
-async def _parse():
+async def _fail_run(run_id: UUID, error: str) -> None:
+    await _finish_parse_run(run_id, status="failed", error=error)
+
+
+async def _parse(run_id: UUID | None = None):
     from app.services.hh import fetch_all_tech_vacancies
 
-    run_id = await _acquire_parse_run("hh")
     if run_id is None:
-        logger.info("Skipping HH parse: another HH parse run is already active")
-        return
+        run_id = await _acquire_parse_run("hh")
+        if run_id is None:
+            logger.info("Skipping HH parse: another HH parse run is already active")
+            return
 
     try:
         vacancies = await fetch_all_tech_vacancies()
@@ -167,13 +198,14 @@ async def _parse():
         raise
 
 
-async def _parse_tg():
+async def _parse_tg(run_id: UUID | None = None):
     from app.services.tg_parser import fetch_tg_vacancies
 
-    run_id = await _acquire_parse_run("telegram")
     if run_id is None:
-        logger.info("Skipping Telegram parse: another Telegram parse run is already active")
-        return
+        run_id = await _acquire_parse_run("telegram")
+        if run_id is None:
+            logger.info("Skipping Telegram parse: another Telegram parse run is already active")
+            return
 
     try:
         vacancies = await fetch_tg_vacancies()

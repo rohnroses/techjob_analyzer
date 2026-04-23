@@ -1,11 +1,17 @@
 import asyncio
 import json
+import logging
 import re
 from datetime import datetime
 from html import unescape
 from typing import Any
 
 import httpx
+
+logger = logging.getLogger(__name__)
+
+RETRY_ATTEMPTS = 3
+RETRY_BACKOFF = [2, 5]  # секунды между попытками 1→2 и 2→3
 
 from app.services.skill_taxonomy import SKILL_CATEGORY_MAP
 
@@ -109,12 +115,22 @@ def _extract_initial_state(html: str) -> dict[str, Any]:
 
 
 async def _fetch_search_state(client: httpx.AsyncClient, query: str, page: int) -> dict[str, Any]:
-    response = await client.get(
-        f"{HH_SEARCH_BASE}{HH_SEARCH_PATH}",
-        params={"text": query, "area": HH_SEARCH_AREA_KAZAKHSTAN, "page": page},
-    )
-    response.raise_for_status()
-    return _extract_initial_state(response.text)
+    last_exc: Exception | None = None
+    for attempt in range(RETRY_ATTEMPTS):
+        try:
+            response = await client.get(
+                f"{HH_SEARCH_BASE}{HH_SEARCH_PATH}",
+                params={"text": query, "area": HH_SEARCH_AREA_KAZAKHSTAN, "page": page},
+            )
+            response.raise_for_status()
+            return _extract_initial_state(response.text)
+        except Exception as exc:
+            last_exc = exc
+            if attempt < len(RETRY_BACKOFF):
+                wait = RETRY_BACKOFF[attempt]
+                logger.warning("HH fetch failed (attempt %d/%d), retrying in %ds: %s", attempt + 1, RETRY_ATTEMPTS, wait, exc)
+                await asyncio.sleep(wait)
+    raise last_exc
 
 
 async def _fetch_vacancy_detail(client: httpx.AsyncClient, vacancy_url: str) -> dict[str, Any] | None:
@@ -237,7 +253,8 @@ async def fetch_all_tech_vacancies() -> list[dict[str, Any]]:
             for page in range(MAX_PAGES_PER_QUERY):
                 try:
                     state = await _fetch_search_state(client, query, page)
-                except Exception:
+                except Exception as exc:
+                    logger.error("HH: gave up on query=%r page=%d after %d attempts: %s", query, page, RETRY_ATTEMPTS, exc)
                     break
 
                 search_state = state.get("vacancySearchResult") or {}

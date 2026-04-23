@@ -17,6 +17,8 @@ SKILL_CATEGORY_MAP = {
     "C++": "languages",
     "C#": "languages",
     "PHP": "languages",
+    "Ruby": "languages",
+    "Rust": "languages",
     "1C": "languages",
     "Django": "frameworks",
     "FastAPI": "frameworks",

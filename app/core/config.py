@@ -9,9 +9,15 @@ class Settings(BaseSettings):
     ECHO_SQL: bool = False
 
     GROQ_API_KEY: str
+    GROQ_CHAT_MODEL: str = "llama-3.1-8b-instant"
+    GROQ_PARSE_MODEL: str = "llama-3.3-70b-versatile"
     JWT_SECRET: str
     JWT_ALGORITHM: str = "HS256"
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 60
+
+    CORS_ORIGINS: list[str] = ["http://localhost:3000"]
+    CURRENCY_USD_TO_KZT: float = 450.0
+    CURRENCY_RUB_TO_KZT: float = 2.2
 
     HH_API_BASE: str = "https://api.hh.ru"
     HH_AREA_KAZAKHSTAN: int = 160

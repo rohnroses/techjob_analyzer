@@ -15,7 +15,7 @@ from app.services.hh import SKILL_PATTERNS
 
 logger = logging.getLogger(__name__)
 
-TG_PARSE_MODEL = "llama-3.3-70b-versatile"
+TG_PARSE_MODEL = settings.GROQ_PARSE_MODEL
 MESSAGE_LIMIT_PER_CHANNEL = 200
 MESSAGE_LOOKBACK_HOURS = 72
 AI_PARSE_CONCURRENCY = 5

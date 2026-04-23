@@ -8,6 +8,8 @@ services:
     ports:
       - "8000:8000"
     env_file: .env
+    environment:
+      PYTHONPATH: /app
     depends_on:
       db:
         condition: service_healthy
@@ -17,12 +19,14 @@ services:
       - .:/app
       - app_venv:/app/.venv
       - tg_session:/app/data
-    command: sh -c "alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload"
+    command: sh -c "uv sync --frozen --no-dev && uv run alembic upgrade head && uv run python -m uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload"
 
   celery_worker:
     image: tech-job-analyzer-app
     container_name: tja-celery-worker
     env_file: .env
+    environment:
+      PYTHONPATH: /app
     depends_on:
       app:
         condition: service_started
@@ -34,12 +38,14 @@ services:
       - .:/app
       - app_venv:/app/.venv
       - tg_session:/app/data
-    command: celery -A app.tasks worker --loglevel=info
+    command: sh -c "uv sync --frozen --no-dev && uv run python -m celery -A app.tasks worker --loglevel=info"
 
   celery_beat:
     image: tech-job-analyzer-app
     container_name: tja-celery-beat
     env_file: .env
+    environment:
+      PYTHONPATH: /app
     depends_on:
       app:
         condition: service_started
@@ -50,7 +56,7 @@ services:
     volumes:
       - .:/app
       - app_venv:/app/.venv
-    command: celery -A app.tasks beat --loglevel=info
+    command: sh -c "uv sync --frozen --no-dev && uv run python -m celery -A app.tasks beat --loglevel=info"
 
   db:
     image: postgres:16-alpine
