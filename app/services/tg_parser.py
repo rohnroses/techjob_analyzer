@@ -198,15 +198,18 @@ async def _parse_message_with_limit(channel: str, message, semaphore: asyncio.Se
 async def _collect_channel_messages(client: TelegramClient, channel: str, cutoff: datetime) -> list[Any]:
     messages: list[Any] = []
 
-    async for message in client.iter_messages(channel, limit=MESSAGE_LIMIT_PER_CHANNEL):
-        message_date = message.date
-        if message_date is None:
-            continue
-        if message_date.tzinfo is None:
-            message_date = message_date.replace(tzinfo=timezone.utc)
-        if message_date < cutoff:
-            break
-        messages.append(message)
+    async def _iter():
+        async for message in client.iter_messages(channel, limit=MESSAGE_LIMIT_PER_CHANNEL):
+            message_date = message.date
+            if message_date is None:
+                continue
+            if message_date.tzinfo is None:
+                message_date = message_date.replace(tzinfo=timezone.utc)
+            if message_date < cutoff:
+                break
+            messages.append(message)
+
+    await asyncio.wait_for(_iter(), timeout=60)
 
     return messages
 

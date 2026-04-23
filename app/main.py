@@ -3,11 +3,13 @@ import traceback
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
+from sqlalchemy import text
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 from app.core.config import settings
-from app.core.db import close_db
+from app.core.cache import close_redis, get_redis
+from app.core.db import close_db, engine
 from app.routers import ai, analytics, auth, parser, vacancies
 
 logging.basicConfig(level=logging.INFO)
@@ -18,6 +20,7 @@ logger = logging.getLogger(__name__)
 async def lifespan(app: FastAPI):
     yield
     await close_db()
+    await close_redis()
 
 
 app = FastAPI(title="Tech Job Market Analyzer", version="0.1.0", lifespan=lifespan)
@@ -45,4 +48,18 @@ async def global_exception_handler(request: Request, exc: Exception):
 
 @app.get("/health")
 async def health():
-    return {"status": "ok"}
+    checks: dict[str, str] = {}
+    try:
+        async with engine.connect() as conn:
+            await conn.execute(text("SELECT 1"))
+        checks["db"] = "ok"
+    except Exception:
+        checks["db"] = "error"
+    try:
+        await get_redis().ping()
+        checks["redis"] = "ok"
+    except Exception:
+        checks["redis"] = "error"
+
+    status = "ok" if all(v == "ok" for v in checks.values()) else "degraded"
+    return {"status": status, **checks}

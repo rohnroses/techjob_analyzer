@@ -57,30 +57,33 @@ async def stream_run_status(run_id: str, db: DbDep, current_user: CurrentUser):
 
     async def generator():
         elapsed = 0
-        while elapsed < STREAM_TIMEOUT:
-            await db.expire_all()  # сбрасываем кэш сессии чтобы видеть свежие данные
-            result = await db.execute(select(ParseRun).where(ParseRun.id == uid))
-            run = result.scalar_one_or_none()
+        try:
+            while elapsed < STREAM_TIMEOUT:
+                await db.expire_all()
+                result = await db.execute(select(ParseRun).where(ParseRun.id == uid))
+                run = result.scalar_one_or_none()
 
-            if not run:
-                yield f"data: {json.dumps({'error': 'run not found'})}\n\n"
-                return
+                if not run:
+                    yield f"data: {json.dumps({'error': 'run not found'})}\n\n"
+                    return
 
-            payload = {
-                "status": run.status,
-                "elapsed": elapsed,
-                "vacancies_fetched": run.vacancies_fetched,
-                "error": run.error,
-            }
-            yield f"data: {json.dumps(payload)}\n\n"
+                payload = {
+                    "status": run.status,
+                    "elapsed": elapsed,
+                    "vacancies_fetched": run.vacancies_fetched,
+                    "error": run.error,
+                }
+                yield f"data: {json.dumps(payload)}\n\n"
 
-            if run.status in ("done", "failed"):
-                return
+                if run.status in ("done", "failed"):
+                    return
 
-            await asyncio.sleep(STREAM_POLL_INTERVAL)
-            elapsed += STREAM_POLL_INTERVAL
+                await asyncio.sleep(STREAM_POLL_INTERVAL)
+                elapsed += STREAM_POLL_INTERVAL
 
-        yield f"data: {json.dumps({'status': 'timeout', 'elapsed': elapsed})}\n\n"
+            yield f"data: {json.dumps({'status': 'timeout', 'elapsed': elapsed})}\n\n"
+        except Exception as e:
+            yield f"data: {json.dumps({'error': str(e)})}\n\n"
 
     return StreamingResponse(
         generator(),

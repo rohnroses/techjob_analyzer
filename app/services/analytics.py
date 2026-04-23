@@ -4,7 +4,7 @@ import json
 from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.cache import cache_get, cache_set
+from app.core.cache import cache_get_or_set
 from app.core.config import settings
 from app.models.vacancy import Vacancy
 from app.services.skill_taxonomy import CATEGORY_ORDER, SKILL_CATEGORY_LABELS, get_category_skills, get_skill_category
@@ -81,28 +81,23 @@ async def _fetch_skill_counts(
     employment: str | None = None,
 ) -> list[dict]:
     key = _cache_key("skill_counts", source=source, region=region, experience=experience, employment=employment)
-    cached = await cache_get(key)
-    if cached is not None:
-        return cached
 
-    filters_sql, params = _build_vacancy_filters(
-        source=source,
-        region=region,
-        experience=experience,
-        employment=employment,
-    )
-    stmt = text(f"""
-        SELECT skill, COUNT(*) as count
-        FROM vacancies, unnest(skills) as skill
-        WHERE skill IS NOT NULL AND skill != ''
-          {filters_sql}
-        GROUP BY skill
-        ORDER BY count DESC
-    """)
-    result = await db.execute(stmt, params)
-    rows = [{"skill": row.skill, "count": row.count} for row in result]
-    await cache_set(key, rows, ANALYTICS_CACHE_TTL)
-    return rows
+    async def fetch():
+        filters_sql, params = _build_vacancy_filters(
+            source=source, region=region, experience=experience, employment=employment,
+        )
+        stmt = text(f"""
+            SELECT skill, COUNT(*) as count
+            FROM vacancies, unnest(skills) as skill
+            WHERE skill IS NOT NULL AND skill != ''
+              {filters_sql}
+            GROUP BY skill
+            ORDER BY count DESC
+        """)
+        result = await db.execute(stmt, params)
+        return [{"skill": row.skill, "count": row.count} for row in result]
+
+    return await cache_get_or_set(key, fetch, ANALYTICS_CACHE_TTL)
 
 
 async def _fetch_salary_rows(
@@ -114,54 +109,49 @@ async def _fetch_salary_rows(
     employment: str | None = None,
 ) -> list[dict]:
     key = _cache_key("salary_rows", source=source, region=region, experience=experience, employment=employment)
-    cached = await cache_get(key)
-    if cached is not None:
-        return cached
 
-    filters_sql, params = _build_vacancy_filters(
-        source=source,
-        region=region,
-        experience=experience,
-        employment=employment,
-    )
-    stmt = text(f"""
-        SELECT
-            skill,
-            ROUND(AVG(
-                {_salary_case_sql()}
-            )) as avg_salary_kzt,
-            ROUND(PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY
-                {_salary_case_sql()}
-            )) as median_salary_kzt,
-            ROUND(MIN(
-                {_salary_case_sql()}
-            )) as min_salary_kzt,
-            ROUND(MAX(
-                {_salary_case_sql()}
-            )) as max_salary_kzt,
-            COUNT(*) as vacancy_count
-        FROM vacancies, unnest(skills) as skill
-        WHERE (salary_from IS NOT NULL OR salary_to IS NOT NULL)
-          AND skill IS NOT NULL AND skill != ''
-          {filters_sql}
-        GROUP BY skill
-        HAVING COUNT(*) >= 5
-        ORDER BY median_salary_kzt DESC NULLS LAST
-    """)
-    result = await db.execute(stmt, params)
-    rows = [
-        {
-            "skill": row.skill,
-            "avg_salary_kzt": int(row.avg_salary_kzt or 0),
-            "median_salary_kzt": int(row.median_salary_kzt or 0),
-            "min_salary_kzt": int(row.min_salary_kzt or 0),
-            "max_salary_kzt": int(row.max_salary_kzt or 0),
-            "vacancy_count": row.vacancy_count,
-        }
-        for row in result
-    ]
-    await cache_set(key, rows, ANALYTICS_CACHE_TTL)
-    return rows
+    async def fetch():
+        filters_sql, params = _build_vacancy_filters(
+            source=source, region=region, experience=experience, employment=employment,
+        )
+        stmt = text(f"""
+            SELECT
+                skill,
+                ROUND(AVG(
+                    {_salary_case_sql()}
+                )) as avg_salary_kzt,
+                ROUND(PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY
+                    {_salary_case_sql()}
+                )) as median_salary_kzt,
+                ROUND(MIN(
+                    {_salary_case_sql()}
+                )) as min_salary_kzt,
+                ROUND(MAX(
+                    {_salary_case_sql()}
+                )) as max_salary_kzt,
+                COUNT(*) as vacancy_count
+            FROM vacancies, unnest(skills) as skill
+            WHERE (salary_from IS NOT NULL OR salary_to IS NOT NULL)
+              AND skill IS NOT NULL AND skill != ''
+              {filters_sql}
+            GROUP BY skill
+            HAVING COUNT(*) >= 5
+            ORDER BY median_salary_kzt DESC NULLS LAST
+        """)
+        result = await db.execute(stmt, params)
+        return [
+            {
+                "skill": row.skill,
+                "avg_salary_kzt": int(row.avg_salary_kzt or 0),
+                "median_salary_kzt": int(row.median_salary_kzt or 0),
+                "min_salary_kzt": int(row.min_salary_kzt or 0),
+                "max_salary_kzt": int(row.max_salary_kzt or 0),
+                "vacancy_count": row.vacancy_count,
+            }
+            for row in result
+        ]
+
+    return await cache_get_or_set(key, fetch, ANALYTICS_CACHE_TTL)
 
 
 def _filter_by_category(rows: list[dict], category: str | None) -> list[dict]:

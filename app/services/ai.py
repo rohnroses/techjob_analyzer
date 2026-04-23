@@ -702,21 +702,9 @@ async def build_question_specific_context(question: str, db, source: str = "hh")
     if not any([mentioned, category, region, experience, employment, wants_company, wants_region, is_hype_question]):
         return ""
 
-    skill_rows = await get_top_skills(
-        db,
-        limit=200,
-        source=source,
-        region=region,
-        experience=experience,
-        employment=employment,
-    )
-    salary_rows = await get_salary_by_skill(
-        db,
-        limit=200,
-        source=source,
-        region=region,
-        experience=experience,
-        employment=employment,
+    skill_rows, salary_rows = await asyncio.gather(
+        get_top_skills(db, limit=200, source=source, region=region, experience=experience, employment=employment),
+        get_salary_by_skill(db, limit=200, source=source, region=region, experience=experience, employment=employment),
     )
     skill_map = {row["skill"]: row["count"] for row in skill_rows}
     salary_map = {
@@ -793,67 +781,22 @@ async def build_question_specific_context(question: str, db, source: str = "hh")
                 "по этой выборке можно говорить только о признаках хайпа или устойчивого роста, а не доказывать наличие пузыря."
             )
 
-    filtered_skill_rows = await get_top_skills(
-        db,
-        limit=8,
-        source=source,
-        category=category,
-        region=region,
-        experience=experience,
-        employment=employment,
-    )
-    filtered_salary_rows = await get_salary_by_skill(
-        db,
-        limit=8,
-        source=source,
-        category=category,
-        region=region,
-        experience=experience,
-        employment=employment,
-    )
-    filtered_regions = await get_region_stats(
-        db,
-        limit=6,
-        source=source,
-        skill=single_skill,
-        category=category,
-        experience=experience,
-        employment=employment,
-    )
-    filtered_experience = await get_experience_distribution(
-        db,
-        source=source,
-        region=region,
-        skill=single_skill,
-        category=category,
-        employment=employment,
-    )
-    filtered_employment = await get_employment_distribution(
-        db,
-        source=source,
-        region=region,
-        skill=single_skill,
-        category=category,
-        experience=experience,
-    )
-    filtered_companies = await get_company_stats(
-        db,
-        limit=6,
-        source=source,
-        region=region,
-        skill=single_skill,
-        category=category,
-        experience=experience,
-        employment=employment,
-    )
-    filtered_trends = await get_monthly_trends(
-        db,
-        source=source,
-        region=region,
-        skill=single_skill,
-        category=category,
-        experience=experience,
-        employment=employment,
+    (
+        filtered_skill_rows,
+        filtered_salary_rows,
+        filtered_regions,
+        filtered_experience,
+        filtered_employment,
+        filtered_companies,
+        filtered_trends,
+    ) = await asyncio.gather(
+        get_top_skills(db, limit=8, source=source, category=category, region=region, experience=experience, employment=employment),
+        get_salary_by_skill(db, limit=8, source=source, category=category, region=region, experience=experience, employment=employment),
+        get_region_stats(db, limit=6, source=source, skill=single_skill, category=category, experience=experience, employment=employment),
+        get_experience_distribution(db, source=source, region=region, skill=single_skill, category=category, employment=employment),
+        get_employment_distribution(db, source=source, region=region, skill=single_skill, category=category, experience=experience),
+        get_company_stats(db, limit=6, source=source, region=region, skill=single_skill, category=category, experience=experience, employment=employment),
+        get_monthly_trends(db, source=source, region=region, skill=single_skill, category=category, experience=experience, employment=employment),
     )
 
     if filtered_skill_rows:

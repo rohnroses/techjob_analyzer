@@ -10,6 +10,7 @@ from celery.signals import worker_process_init, worker_process_shutdown
 from sqlalchemy import select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
+from app.core.cache import cache_clear_pattern
 from app.core.config import settings
 
 logger = logging.getLogger(__name__)
@@ -169,6 +170,7 @@ async def _upsert_vacancies(vacancies: list[dict]) -> None:
             )
             await db.execute(stmt)
         await db.commit()
+    await cache_clear_pattern("analytics:*")
 
 
 async def _fail_run(run_id: UUID, error: str) -> None:
