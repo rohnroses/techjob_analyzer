@@ -34,7 +34,7 @@ SKILL_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     ("JavaScript", re.compile(r"\bjavascript\b", re.I)),
     ("TypeScript", re.compile(r"\btypescript\b", re.I)),
     ("Java", re.compile(r"(?<!script)\bjava\b", re.I)),
-    ("Go", re.compile(r"\b(go|golang)\b", re.I)),
+    ("Go", re.compile(r"\bgolang\b|\bgo\s+developer\b|\bgo\s+engineer\b|\bgo\s+разработчик\b|язык\s+go\b|\bна\s+go\b|\bbackend\s+go\b|\bgo\s+backend\b", re.I)),
     ("Kotlin", re.compile(r"\bkotlin\b", re.I)),
     ("Swift", re.compile(r"\bswift\b", re.I)),
     ("C++", re.compile(r"\bc\+\+\b", re.I)),
@@ -53,14 +53,14 @@ SKILL_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     ("Kubernetes", re.compile(r"\bkubernetes\b|\bk8s\b", re.I)),
     ("AWS", re.compile(r"\baws\b|amazon web services", re.I)),
     ("Data Science", re.compile(r"\bdata science\b|data scientist|аналитик данных|data analyst", re.I)),
-    ("Machine Learning", re.compile(r"\bmachine learning\b|\bml\b|ml engineer|llm|\bai\b|ai engineer", re.I)),
+    ("Machine Learning", re.compile(r"\bmachine learning\b|\bml\b|ml engineer|llm|ai engineer|\bartificial intelligence\b", re.I)),
     ("Data Engineering", re.compile(r"\bdata engineer(?:ing)?\b|дата-инженер|инженер данных", re.I)),
     ("BI", re.compile(r"\bbi\b|business intelligence|bi-аналитик|power bi|tableau", re.I)),
     ("Data Analytics", re.compile(r"data analytics|data\s*(?:&|and)\s*analytics|дата-аналитик|веб-аналитик|аналитик базы данных", re.I)),
     ("Frontend", re.compile(r"\bfront[\s-]?end\b", re.I)),
     ("Backend", re.compile(r"\bback[\s-]?end\b", re.I)),
     ("fullstack", re.compile(r"\bfull[\s-]?stack\b", re.I)),
-    ("QA", re.compile(r"\bqa\b|test automation|quality assurance", re.I)),
+    ("QA", re.compile(r"\bqa\s+engineer\b|\bqa\s+автоматизатор\b|\bqa\s+инженер\b|test automation|тестировщик|автоматизатор тестирования|\bquality assurance engineer\b|\bsdet\b", re.I)),
     ("Android", re.compile(r"\bandroid\b", re.I)),
     ("iOS", re.compile(r"\bios\b", re.I)),
     ("1C", re.compile(r"\b1c\b|1с", re.I)),
@@ -89,6 +89,17 @@ IT_TITLE_PATTERN = re.compile(
     r"frontend|backend|fullstack|mobile|android|ios|cto|tech lead|team lead|"
     r"разработчик|инженер|архитектор|аналитик|тестировщик|администратор|"
     r"девопс|дата|программист|тимлид|лид|unity|security|bi|sysadmin"
+    r")\b",
+    re.I,
+)
+
+NON_IT_TITLE_PATTERN = re.compile(
+    r"\b("
+    r"курьер|водитель|охранник|уборщ|грузчик|кладовщик|санитар|сиделка|"
+    r"официант|бармен|повар|кассир|фармацевт|товаровед|геолог|сварщик|"
+    r"прораб|логопед|массажист|ветеринар|агроном|зоотехник|риелтор|"
+    r"нотариус|архивариус|библиотекар|делопроизводитель|воспитател|"
+    r"переводчик|смм|smm.менеджер"
     r")\b",
     re.I,
 )
@@ -184,13 +195,16 @@ def _extract_skills(title: str, description: str, source_query: str | None = Non
         if pattern.search(haystack):
             found.append(skill)
 
-    if source_query and source_query in SKILL_CATEGORY_MAP and source_query not in found:
+    # добавляем source_query только если уже нашли хотя бы один IT-скил
+    if source_query and source_query in SKILL_CATEGORY_MAP and source_query not in found and found:
         found.append(source_query)
 
     return found
 
 
 def _is_relevant_vacancy(title: str, skills: list[str]) -> bool:
+    if NON_IT_TITLE_PATTERN.search(title):
+        return False
     if any(skill in SKILL_CATEGORY_MAP for skill in skills):
         return True
     return bool(IT_TITLE_PATTERN.search(title))
