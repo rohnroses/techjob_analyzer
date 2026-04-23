@@ -4,7 +4,7 @@ import json
 from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.cache import cache_get_or_set
+from app.core.cache import cache_get, cache_get_or_set, cache_set
 from app.core.config import settings
 from app.models.vacancy import Vacancy
 from app.services.skill_taxonomy import CATEGORY_ORDER, SKILL_CATEGORY_LABELS, get_category_skills, get_skill_category
