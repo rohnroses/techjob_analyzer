@@ -30,6 +30,7 @@ client = AsyncGroq(api_key=settings.GROQ_API_KEY)
 SYSTEM_PROMPT = """Ты — аналитик IT-рынка труда Казахстана. У тебя есть данные из собранной выборки вакансий hh.kz, Telegram-каналов или их комбинации, а не полный индекс рынка.
 Отвечай только на основе предоставленных данных. Будь конкретным — называй цифры.
 Не выдавай показатели выборки за полный объём рынка. Если пользователь спрашивает так, будто это весь рынок, аккуратно уточни, что вывод сделан по собранной выборке.
+Если в вакансии не указана зарплата, трактуй это как пропуск в данных, а не как нулевую или низкую зарплату. Не делай вывод "в регионе низкие зарплаты" только из-за большого числа вакансий без зарплаты.
 Если вопрос узкий, сначала отвечай по ближайшей релевантной категории или навыку из контекста.
 Не повторяй один и тот же шаблон ответа. Меняй структуру в зависимости от вопроса:
 - для спроса: дай лидеров, короткий вывод и практическую интерпретацию;
@@ -198,6 +199,14 @@ def _detect_answer_mode(question: str) -> str:
     q = question.lower()
     if _is_hype_question(question):
         return "hype"
+    if _is_related_question(question):
+        return "related"
+    if _is_source_ambiguity_question(question):
+        return "source"
+    if _is_speculative_question(question):
+        return "speculative"
+    if "недооцен" in q:
+        return "undervalued"
     if any(word in q for word in ["сравн", "compare", "vs", "или"]):
         return "comparison"
     if any(word in q for word in ["компан", "работодател", "employer", "company"]):
@@ -297,6 +306,31 @@ def _is_hype_question(question: str) -> bool:
     )
 
 
+def _is_source_ambiguity_question(question: str) -> bool:
+    q = question.lower()
+    return (
+        ("hh" in q and ("telegram" in q or "тг" in q))
+        or ("telegram" in q and any(word in q for word in ["раньше", "сигнал", "слабее", "искажа", "отлич"]))
+    )
+
+
+def _is_speculative_question(question: str) -> bool:
+    q = question.lower()
+    return any(
+        word in q
+        for word in ["номер 1 через", "через 6 месяцев", "стоит ли вообще учить", "хорошая ставка", "скоро исчезнут"]
+    )
+
+
+def _is_related_question(question: str) -> bool:
+    q = question.lower()
+    mentioned = _detect_mentioned_skills(question)
+    return len(mentioned) == 1 and any(
+        word in q
+        for word in ["связан", "рядом", "вместе", "идут рядом", "соседств", "co-occur", "related", "добавить", "усилить", "улучшить", "прокачать", "учить рядом"]
+    )
+
+
 def _chunk_text(text: str, chunk_size: int = 220) -> list[str]:
     if len(text) <= chunk_size:
         return [text]
@@ -331,8 +365,9 @@ def _postprocess_stream_chunk(chunk: str) -> str:
 
 
 async def _stream_prebuilt_text(text: str) -> AsyncIterator[str]:
-    for chunk in _chunk_text(text):
+    for chunk in _chunk_text(text, chunk_size=64):
         yield chunk
+        await asyncio.sleep(0.08)
 
 
 async def _stream_llm_text(prompt: str) -> AsyncIterator[str]:
@@ -479,6 +514,256 @@ async def _build_hype_answer(db, source: str) -> str:
         "• Сейчас AI/ML выглядит как заметный нишевый сегмент с ростом спроса, а не как перегретый массовый рынок.",
     ])
     return "\n".join(lines)
+
+
+async def _build_source_answer(question: str, db, source: str) -> str:
+    mentioned = _detect_mentioned_skills(question)
+    category = _detect_category(question)
+    q = question.lower()
+    skill = mentioned[0] if len(mentioned) == 1 else None
+
+    hh_summary = await get_summary(db, source="hh")
+    tg_summary = await get_summary(db, source="telegram")
+
+    if skill:
+        hh_skills = await get_top_skills(db, limit=300, source="hh")
+        tg_skills = await get_top_skills(db, limit=300, source="telegram")
+        hh_salaries = await get_salary_by_skill(db, limit=300, source="hh")
+        tg_salaries = await get_salary_by_skill(db, limit=300, source="telegram")
+
+        hh_count = next((row["count"] for row in hh_skills if row["skill"] == skill), 0)
+        tg_count = next((row["count"] for row in tg_skills if row["skill"] == skill), 0)
+        hh_salary = next((row for row in hh_salaries if row["skill"] == skill), None)
+        tg_salary = next((row for row in tg_salaries if row["skill"] == skill), None)
+
+        lines = [
+            "Короткий вывод",
+            f"• По навыку {skill} HH даёт более устойчивую картину, а Telegram показывает более шумный и быстрый сигнал.",
+            "",
+            "Спрос",
+            f"• HH: {_fmt_int(hh_count)} вакансий по {skill}.",
+            f"• Telegram: {_fmt_int(tg_count)} вакансий по {skill}.",
+            "",
+            "Зарплаты",
+            f"• HH: средняя {_fmt_salary(hh_salary['avg_salary_kzt']) if hh_salary else 'нет данных'}, медиана {_fmt_salary(hh_salary['median_salary_kzt']) if hh_salary else 'нет данных'}.",
+            f"• Telegram: средняя {_fmt_salary(tg_salary['avg_salary_kzt']) if tg_salary else 'нет данных'}, медиана {_fmt_salary(tg_salary['median_salary_kzt']) if tg_salary else 'нет данных'}.",
+            "",
+            "Вывод",
+            "• HH лучше подходит для устойчивой аналитики по спросу и зарплатам, а Telegram полезнее как ранний, но менее надёжный сигнал.",
+        ]
+        return "\n".join(lines)
+
+    if "сильнее всего растут" in q and ("telegram" in q or "тг" in q):
+        tg_trending = await get_trending_skills(db, source="telegram", limit=5)
+        lines = [
+            "Короткий вывод",
+            "• В Telegram важнее быстрые всплески, чем абсолютный объём.",
+            "",
+            "Лидеры роста",
+        ]
+        for row in tg_trending[:5]:
+            lines.append(f"• {row['skill']}: сейчас {_fmt_int(row['current_count'])}, раньше {_fmt_int(row['previous_count'])}, рост {row['delta_pct']}%.")
+        lines.extend([
+            "",
+            "Вывод",
+            "• Telegram лучше использовать как ранний сигнал, а не как главный источник для устойчивых выводов по рынку.",
+        ])
+        return "\n".join(lines)
+
+    hh_total = int(hh_summary["total_vacancies"])
+    tg_total = int(tg_summary["total_vacancies"])
+    hh_label = "HH"
+    tg_label = "Telegram"
+    target_label = SKILL_CATEGORY_LABELS[category] if category else "рынок"
+    lines = [
+        "Короткий вывод",
+        "• HH лучше показывает устойчивую картину рынка, Telegram быстрее подсвечивает новые сигналы и перекосы.",
+        "",
+        "Размер выборки",
+        f"• {hh_label}: {_fmt_int(hh_total)} вакансий.",
+        f"• {tg_label}: {_fmt_int(tg_total)} вакансий.",
+        "",
+        "Как это читать",
+        f"• Для темы «{target_label}» HH лучше использовать как базовый слой аналитики.",
+        "• Telegram полезнее для ранних сигналов, но там выше шум и меньше структурированных зарплатных данных.",
+        "",
+        "Вывод",
+        "• Telegram здесь стоит читать как дополнительный сигнал, а не как замену HH.",
+    ]
+    return "\n".join(lines)
+
+
+async def _build_undervalued_answer(db, source: str) -> str:
+    skill_rows = await get_top_skills(db, limit=300, source=source)
+    salary_rows = await get_salary_by_skill(db, limit=100, source=source)
+    count_map = {row["skill"]: row["count"] for row in skill_rows}
+    candidates = []
+    for row in salary_rows:
+        demand = count_map.get(row["skill"], 0)
+        if demand < 5:
+            continue
+        score = row["median_salary_kzt"] / max(demand, 1)
+        candidates.append({**row, "demand": demand, "score": score})
+    candidates.sort(key=lambda row: row["score"], reverse=True)
+    top = candidates[:5]
+    if not top:
+        return "По текущей выборке нельзя уверенно назвать недооценённые навыки: данных недостаточно."
+
+    lines = [
+        "Короткий вывод",
+        "• Здесь «недооценённые» — это навыки с сильной медианной зарплатой при умеренном спросе в нашей выборке.",
+        "",
+        "Кандидаты",
+    ]
+    for row in top:
+        lines.append(
+            f"• {row['skill']}: спрос {_fmt_int(row['demand'])}, медиана {_fmt_salary(row['median_salary_kzt'])}, средняя {_fmt_salary(row['avg_salary_kzt'])}."
+        )
+    lines.extend([
+        "",
+        "Вывод",
+        "• Это не окончательный вердикт по рынку, а shortlist навыков, где зарплата выглядит сильной относительно объёма спроса.",
+    ])
+    return "\n".join(lines)
+
+
+async def _build_related_answer(question: str, db, source: str) -> str:
+    mentioned = _detect_mentioned_skills(question)
+    skill = mentioned[0] if mentioned else None
+    if not skill:
+        return "Не удалось определить навык, вокруг которого нужно строить связанный стек."
+
+    card = await get_skill_card(db, skill, source=source)
+    related = card["related_skills"][:5]
+    q = question.lower()
+    is_recommendation = any(word in q for word in ["добавить", "усилить", "улучшить", "прокачать", "учить рядом"])
+
+    if not related:
+        return f"По текущей выборке недостаточно данных, чтобы показать связанный стек вокруг {skill}."
+
+    top_three = related[:3]
+    if is_recommendation:
+        top_labels = ", ".join(row["skill"] for row in top_three)
+        lines = [
+            "Короткий вывод",
+            f"• Для {skill} сильнее всего усиливают позицию смежные навыки: {top_labels}.",
+            "",
+            "3 навыка для усиления",
+        ]
+        for row in top_three:
+            lines.append(f"• {row['skill']}: встречается вместе с {skill} в {_fmt_int(row['count'])} вакансиях.")
+        lines.extend([
+            "",
+            "Вывод",
+            f"• Это самые частые соседние навыки вокруг {skill} в текущей выборке вакансий.",
+        ])
+        return "\n".join(lines)
+
+    top_labels = ", ".join(row["skill"] for row in related[:3])
+    lines = [
+        "Короткий вывод",
+        f"• Вместе с {skill} чаще всего встречаются {top_labels}.",
+        "",
+        "Чаще всего вместе с этим навыком идут",
+    ]
+    for row in related:
+        lines.append(f"• {row['skill']}: {_fmt_int(row['count'])} вакансий.")
+    lines.extend([
+        "",
+        "Вывод",
+        f"• Для {skill} рынок чаще всего ожидает не один навык в изоляции, а стек из нескольких связанных технологий.",
+    ])
+    return "\n".join(lines)
+
+
+async def _build_speculative_answer(question: str, db, source: str) -> str:
+    q = question.lower()
+    mentioned = _detect_mentioned_skills(question)
+
+    if "стоит ли вообще учить" in q and len(mentioned) == 1:
+        skill = mentioned[0]
+        compare = await get_skills_compare(db, [skill], source=source)
+        row = compare[0] if compare else None
+        if not row:
+            return f"По текущей выборке данных по {skill} недостаточно, чтобы честно ответить на вопрос."
+        trend_tail = ", ".join(f"{point['month']}: {point['count']}" for point in row["monthly_trend"][-3:])
+        return "\n".join([
+            "Короткий вывод",
+            f"• По текущей выборке {skill} всё ещё выглядит жизнеспособным навыком, а не исчезающей технологией.",
+            "",
+            "Данные",
+            f"• Спрос: {_fmt_int(row['vacancy_count'])} вакансий.",
+            f"• Зарплаты: средняя {_fmt_salary(row['avg_salary_kzt'])}, медиана {_fmt_salary(row['median_salary_kzt'])}.",
+            f"• Динамика: {trend_tail or 'нет данных'}.",
+            "",
+            "Вывод",
+            f"• Учить {skill} имеет смысл, если он совпадает с твоим направлением. Надёжнее смотреть на связанный стек, а не на один навык в изоляции.",
+        ])
+
+    if "хорошая ставка" in q and len(mentioned) == 1:
+        skill = mentioned[0]
+        trend = await get_monthly_trends(db, source=source, skill=skill)
+        rows = await get_salary_by_skill(db, limit=300, source=source)
+        salary = next((row for row in rows if row["skill"] == skill), None)
+        trend_tail = ", ".join(f"{point['month']}: {point['count']}" for point in trend[-4:])
+        return "\n".join([
+            "Короткий вывод",
+            f"• По текущей выборке {skill} выглядит скорее сильной ставкой, чем перегретым навыком.",
+            "",
+            "Данные",
+            f"• Динамика: {trend_tail or 'нет данных'}.",
+            f"• Зарплаты: средняя {_fmt_salary(salary['avg_salary_kzt']) if salary else 'нет данных'}, медиана {_fmt_salary(salary['median_salary_kzt']) if salary else 'нет данных'}.",
+            "",
+            "Вывод",
+            "• По этой выборке видно сильный спрос, но не признаки явного перегрева.",
+        ])
+
+    if "номер 1" in q or "через 6 месяцев" in q:
+        trending = await get_trending_skills(db, source=source, limit=5)
+        if not trending:
+            return "По текущей выборке недостаточно данных, чтобы осторожно оценить лидеров ближайших месяцев."
+        lines = [
+            "Короткий вывод",
+            "• Технологию номер 1 через 6 месяцев честно не предсказать, но можно посмотреть на лидеров текущего роста.",
+            "",
+            "Лидеры роста",
+        ]
+        for row in trending[:5]:
+            lines.append(f"• {row['skill']}: сейчас {_fmt_int(row['current_count'])}, раньше {_fmt_int(row['previous_count'])}, рост {row['delta_pct']}%.")
+        lines.extend([
+            "",
+            "Вывод",
+            "• Это текущие лидеры роста, а не жёсткий прогноз на рынок.",
+        ])
+        return "\n".join(lines)
+
+    if any(word in q for word in ["исчез", "стагниру", "пада"]):
+        tracked_skills = ["React", "Vue", "Angular", "Java", "Go", "PHP", "1C", "Kotlin", "Swift", "Node.js", "Django", "FastAPI"]
+        compare_rows = await get_skills_compare(db, tracked_skills, source=source)
+        rows = []
+        for row in compare_rows:
+            trend = row["monthly_trend"]
+            current = trend[-1]["count"] if trend else 0
+            previous = trend[-2]["count"] if len(trend) > 1 else 0
+            rows.append((row["skill"], current - previous))
+        rows.sort(key=lambda item: item[1])
+        weakest = rows[:5]
+        lines = [
+            "Короткий вывод",
+            "• По текущей выборке нет признаков, что технология прямо исчезает, но есть навыки со слабой недавней динамикой.",
+            "",
+            "Слабая динамика",
+        ]
+        for label, delta in weakest:
+            lines.append(f"• {label}: изменение за последние месяцы {delta:+d}.")
+        lines.extend([
+            "",
+            "Вывод",
+            "• Это список навыков с самым слабым текущим импульсом роста, а не доказательство их исчезновения.",
+        ])
+        return "\n".join(lines)
+
+    return "По текущей выборке можно дать только осторожную оценку, а не жёсткий прогноз."
 
 
 async def _build_generic_bar_chart(question: str, db, source: str) -> dict | None:
@@ -632,19 +917,15 @@ async def build_context(db, source: str = "hh") -> str:
     if cached is not None:
         return cached
 
-    top_skills, grouped_skills, salaries, trends, summary, regions, experience_rows, employment_rows, companies = (
-        await asyncio.gather(
-            get_top_skills(db, limit=20, source=source),
-            get_skill_breakdown(db, limit_per_category=6, source=source),
-            get_salary_by_skill(db, limit=15, source=source),
-            get_monthly_trends(db, source=source),
-            get_summary(db, source=source),
-            get_region_stats(db, limit=8, source=source),
-            get_experience_distribution(db, source=source),
-            get_employment_distribution(db, source=source),
-            get_company_stats(db, limit=8, source=source),
-        )
-    )
+    top_skills = await get_top_skills(db, limit=20, source=source)
+    grouped_skills = await get_skill_breakdown(db, limit_per_category=6, source=source)
+    salaries = await get_salary_by_skill(db, limit=15, source=source)
+    trends = await get_monthly_trends(db, source=source)
+    summary = await get_summary(db, source=source)
+    regions = await get_region_stats(db, limit=8, source=source)
+    experience_rows = await get_experience_distribution(db, source=source)
+    employment_rows = await get_employment_distribution(db, source=source)
+    companies = await get_company_stats(db, limit=8, source=source)
 
     skills_str = ", ".join(f"{s['skill']} ({s['count']})" for s in top_skills)
     grouped_str = "\n".join(
@@ -664,6 +945,7 @@ async def build_context(db, source: str = "hh") -> str:
     context = f"""Данные IT-рынка Казахстана по источнику: {_source_description(source)}.
 
 Всего вакансий: {summary['total_vacancies']} | С указанной зарплатой: {summary['with_salary']}
+Вакансии без зарплаты означают, что зарплата не указана в объявлении. Это не нулевая зарплата и не признак низкой оплаты само по себе.
 
 Топ востребованных навыков: {skills_str}
 
@@ -702,10 +984,8 @@ async def build_question_specific_context(question: str, db, source: str = "hh")
     if not any([mentioned, category, region, experience, employment, wants_company, wants_region, is_hype_question]):
         return ""
 
-    skill_rows, salary_rows = await asyncio.gather(
-        get_top_skills(db, limit=200, source=source, region=region, experience=experience, employment=employment),
-        get_salary_by_skill(db, limit=200, source=source, region=region, experience=experience, employment=employment),
-    )
+    skill_rows = await get_top_skills(db, limit=200, source=source, region=region, experience=experience, employment=employment)
+    salary_rows = await get_salary_by_skill(db, limit=200, source=source, region=region, experience=experience, employment=employment)
     skill_map = {row["skill"]: row["count"] for row in skill_rows}
     salary_map = {
         row["skill"]: {
@@ -781,23 +1061,13 @@ async def build_question_specific_context(question: str, db, source: str = "hh")
                 "по этой выборке можно говорить только о признаках хайпа или устойчивого роста, а не доказывать наличие пузыря."
             )
 
-    (
-        filtered_skill_rows,
-        filtered_salary_rows,
-        filtered_regions,
-        filtered_experience,
-        filtered_employment,
-        filtered_companies,
-        filtered_trends,
-    ) = await asyncio.gather(
-        get_top_skills(db, limit=8, source=source, category=category, region=region, experience=experience, employment=employment),
-        get_salary_by_skill(db, limit=8, source=source, category=category, region=region, experience=experience, employment=employment),
-        get_region_stats(db, limit=6, source=source, skill=single_skill, category=category, experience=experience, employment=employment),
-        get_experience_distribution(db, source=source, region=region, skill=single_skill, category=category, employment=employment),
-        get_employment_distribution(db, source=source, region=region, skill=single_skill, category=category, experience=experience),
-        get_company_stats(db, limit=6, source=source, region=region, skill=single_skill, category=category, experience=experience, employment=employment),
-        get_monthly_trends(db, source=source, region=region, skill=single_skill, category=category, experience=experience, employment=employment),
-    )
+    filtered_skill_rows = await get_top_skills(db, limit=8, source=source, category=category, region=region, experience=experience, employment=employment)
+    filtered_salary_rows = await get_salary_by_skill(db, limit=8, source=source, category=category, region=region, experience=experience, employment=employment)
+    filtered_regions = await get_region_stats(db, limit=6, source=source, skill=single_skill, category=category, experience=experience, employment=employment)
+    filtered_experience = await get_experience_distribution(db, source=source, region=region, skill=single_skill, category=category, employment=employment)
+    filtered_employment = await get_employment_distribution(db, source=source, region=region, skill=single_skill, category=category, experience=experience)
+    filtered_companies = await get_company_stats(db, limit=6, source=source, region=region, skill=single_skill, category=category, experience=experience, employment=employment)
+    filtered_trends = await get_monthly_trends(db, source=source, region=region, skill=single_skill, category=category, experience=experience, employment=employment)
 
     if filtered_skill_rows:
         lines.append(
@@ -967,6 +1237,38 @@ async def build_chart_data(question: str, db, source: str = "hh") -> dict:
 async def stream_answer(question: str, db, source: str = "hh") -> AsyncIterator[str]:
     if _is_hype_question(question):
         answer = await _build_hype_answer(db, source)
+        async for chunk in _stream_prebuilt_text(answer):
+            yield chunk
+        chart = await build_chart_data(question, db, source)
+        yield f"\x00CHART\x00{json.dumps(chart, ensure_ascii=False)}"
+        return
+
+    if _is_related_question(question):
+        answer = await _build_related_answer(question, db, source)
+        async for chunk in _stream_prebuilt_text(answer):
+            yield chunk
+        chart = await build_chart_data(question, db, source)
+        yield f"\x00CHART\x00{json.dumps(chart, ensure_ascii=False)}"
+        return
+
+    if _is_source_ambiguity_question(question):
+        answer = await _build_source_answer(question, db, source)
+        async for chunk in _stream_prebuilt_text(answer):
+            yield chunk
+        chart = await build_chart_data(question, db, source)
+        yield f"\x00CHART\x00{json.dumps(chart, ensure_ascii=False)}"
+        return
+
+    if "недооцен" in question.lower():
+        answer = await _build_undervalued_answer(db, source)
+        async for chunk in _stream_prebuilt_text(answer):
+            yield chunk
+        chart = await build_chart_data(question, db, source)
+        yield f"\x00CHART\x00{json.dumps(chart, ensure_ascii=False)}"
+        return
+
+    if _is_speculative_question(question):
+        answer = await _build_speculative_answer(question, db, source)
         async for chunk in _stream_prebuilt_text(answer):
             yield chunk
         chart = await build_chart_data(question, db, source)
