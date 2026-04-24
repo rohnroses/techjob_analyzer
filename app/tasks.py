@@ -7,7 +7,7 @@ from celery import Celery
 from celery.exceptions import SoftTimeLimitExceeded
 from celery.schedules import crontab
 from celery.signals import worker_process_init, worker_process_shutdown
-from sqlalchemy import select, update
+from sqlalchemy import delete, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from app.core.cache import cache_clear_pattern
@@ -25,6 +25,10 @@ celery_app.conf.beat_schedule = {
     "parse-tg-twice-daily": {
         "task": "app.tasks.run_tg_parse",
         "schedule": crontab(minute=0, hour="0,12"),
+    },
+    "cleanup-old-vacancies": {
+        "task": "app.tasks.run_cleanup",
+        "schedule": crontab(hour=1, minute=0),
     },
 }
 celery_app.conf.timezone = "Asia/Almaty"
@@ -101,33 +105,46 @@ async def _fail_all_running(parse_type: str, error: str) -> None:
 
 
 async def _acquire_parse_run(parse_type: str) -> UUID | None:
+    from app.core.cache import get_redis
     from app.core.db import CelerySessionLocal as SessionLocal
     from app.models.parse_run import ParseRun
 
-    async with SessionLocal() as db:
-        running_result = await db.execute(
-            select(ParseRun)
-            .where(ParseRun.status == "running", ParseRun.parse_type == parse_type)
-            .order_by(ParseRun.started_at.desc())
-        )
-        running_runs = list(running_result.scalars())
+    # Redis NX lock makes the check-then-insert atomic across Celery workers.
+    # TTL=30s covers the DB transaction; released in finally regardless of outcome.
+    redis = get_redis()
+    lock_key = f"parse_acquire_lock:{parse_type}"
+    acquired = await redis.set(lock_key, "1", nx=True, ex=30)
+    if not acquired:
+        logger.info("Skipping %s parse: another worker is currently acquiring a run", parse_type)
+        return None
 
-        for stale_run in running_runs:
-            if stale_run.started_at and (datetime.now(timezone.utc) - stale_run.started_at).total_seconds() > 3600:
-                stale_run.status = "failed"
-                stale_run.finished_at = datetime.now(timezone.utc)
-                stale_run.error = "Marked failed automatically: stale running parse"
+    try:
+        async with SessionLocal() as db:
+            running_result = await db.execute(
+                select(ParseRun)
+                .where(ParseRun.status == "running", ParseRun.parse_type == parse_type)
+                .order_by(ParseRun.started_at.desc())
+            )
+            running_runs = list(running_result.scalars())
 
-        active_running = [run for run in running_runs if run.status == "running"]
-        if active_running:
+            for stale_run in running_runs:
+                if stale_run.started_at and (datetime.now(timezone.utc) - stale_run.started_at).total_seconds() > 3600:
+                    stale_run.status = "failed"
+                    stale_run.finished_at = datetime.now(timezone.utc)
+                    stale_run.error = "Marked failed automatically: stale running parse"
+
+            active_running = [run for run in running_runs if run.status == "running"]
+            if active_running:
+                await db.commit()
+                return None
+
+            run = ParseRun(parse_type=parse_type, status="running", started_at=datetime.now(timezone.utc))
+            db.add(run)
             await db.commit()
-            return None
-
-        run = ParseRun(parse_type=parse_type, status="running", started_at=datetime.now(timezone.utc))
-        db.add(run)
-        await db.commit()
-        await db.refresh(run)
-        return run.id
+            await db.refresh(run)
+            return run.id
+    finally:
+        await redis.delete(lock_key)
 
 
 async def _finish_parse_run(run_id: UUID, *, status: str, vacancies_fetched: int = 0, error: str | None = None) -> None:
@@ -216,3 +233,28 @@ async def _parse_tg(run_id: UUID | None = None):
     except Exception as e:
         await _finish_parse_run(run_id, status="failed", error=str(e))
         raise
+
+
+VACANCY_TTL_DAYS = 30
+
+
+async def _cleanup_old_vacancies() -> int:
+    from datetime import timedelta
+
+    from app.core.db import CelerySessionLocal as SessionLocal
+    from app.models.vacancy import Vacancy
+
+    cutoff = datetime.now(timezone.utc) - timedelta(days=VACANCY_TTL_DAYS)
+    async with SessionLocal() as db:
+        result = await db.execute(delete(Vacancy).where(Vacancy.datetime_created < cutoff))
+        await db.commit()
+    deleted = result.rowcount
+    if deleted:
+        await cache_clear_pattern("analytics:*")
+        logger.info("Cleanup: deleted %d vacancies older than %d days", deleted, VACANCY_TTL_DAYS)
+    return deleted
+
+
+@celery_app.task(name="app.tasks.run_cleanup")
+def run_cleanup():
+    _run(_cleanup_old_vacancies())
