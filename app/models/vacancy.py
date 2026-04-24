@@ -4,10 +4,10 @@ from sqlalchemy import Integer, String, Text
 from sqlalchemy.dialects.postgresql import ARRAY, TIMESTAMP
 from sqlalchemy.orm import Mapped, mapped_column
 
-from app.models.mixins import Base, CreatedUpdatedMixin, UUIDMixin
+from app.models.mixins import Base, CreatedUpdatedMixin, SoftDeleteMixin, UUIDMixin
 
 
-class Vacancy(UUIDMixin, CreatedUpdatedMixin, Base):
+class Vacancy(UUIDMixin, CreatedUpdatedMixin, SoftDeleteMixin, Base):
     __tablename__ = "vacancies"
 
     source: Mapped[str] = mapped_column(String(20), nullable=False, default="hh")

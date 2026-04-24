@@ -36,7 +36,7 @@ def _build_vacancy_filters(
     experience: str | None = None,
     employment: str | None = None,
 ) -> tuple[str, dict]:
-    clauses: list[str] = []
+    clauses: list[str] = ["AND deleted_at IS NULL"]
     params: dict = {}
 
     if source and source != "all":

@@ -176,6 +176,9 @@ async def _upsert_vacancies(vacancies: list[dict]) -> None:
     async with SessionLocal() as db:
         for i in range(0, len(vacancies), UPSERT_BATCH_SIZE):
             batch = vacancies[i : i + UPSERT_BATCH_SIZE]
+            # reset deleted_at when a vacancy reappears
+            for row in batch:
+                row.setdefault("deleted_at", None)
             stmt = pg_insert(Vacancy).values(batch).on_conflict_do_update(
                 index_elements=["source", "source_id"],
                 index_where=Vacancy.source_id.is_not(None),
@@ -210,6 +213,7 @@ async def _parse(run_id: UUID | None = None):
             vacancy["source_id"] = vacancy["hh_id"]
             vacancy["tg_channel"] = None
         await _upsert_vacancies(vacancies)
+        await _soft_delete_closed_hh_vacancies({v["hh_id"] for v in vacancies if v.get("hh_id")})
         await _finish_parse_run(run_id, status="done", vacancies_fetched=len(vacancies))
 
     except Exception as e:
@@ -235,24 +239,63 @@ async def _parse_tg(run_id: UUID | None = None):
         raise
 
 
-VACANCY_TTL_DAYS = 30
+VACANCY_TTL_DAYS = 60
+HH_SOFT_DELETE_WINDOW_DAYS = 60
+
+
+async def _soft_delete_closed_hh_vacancies(fresh_hh_ids: set[str]) -> None:
+    """Mark HH vacancies as deleted if they weren't returned in the latest scrape."""
+    from datetime import timedelta
+
+    from app.core.db import CelerySessionLocal as SessionLocal
+    from app.models.vacancy import Vacancy
+
+    if not fresh_hh_ids:
+        return
+
+    cutoff = datetime.now(timezone.utc) - timedelta(days=HH_SOFT_DELETE_WINDOW_DAYS)
+    now = datetime.now(timezone.utc)
+
+    async with SessionLocal() as db:
+        # fetch active HH vacancies published recently enough to still be on HH
+        rows = await db.execute(
+            select(Vacancy.id, Vacancy.hh_id).where(
+                Vacancy.source == "hh",
+                Vacancy.hh_id.is_not(None),
+                Vacancy.deleted_at.is_(None),
+                Vacancy.published_at >= cutoff,
+            )
+        )
+        to_close = [row.id for row in rows if row.hh_id not in fresh_hh_ids]
+        if to_close:
+            await db.execute(
+                update(Vacancy).where(Vacancy.id.in_(to_close)).values(deleted_at=now)
+            )
+            await db.commit()
+            logger.info("Soft-deleted %d closed HH vacancies", len(to_close))
 
 
 async def _cleanup_old_vacancies() -> int:
+    """Soft-delete vacancies older than TTL that are still marked active."""
     from datetime import timedelta
 
     from app.core.db import CelerySessionLocal as SessionLocal
     from app.models.vacancy import Vacancy
 
     cutoff = datetime.now(timezone.utc) - timedelta(days=VACANCY_TTL_DAYS)
+    now = datetime.now(timezone.utc)
     async with SessionLocal() as db:
-        result = await db.execute(delete(Vacancy).where(Vacancy.datetime_created < cutoff))
+        result = await db.execute(
+            update(Vacancy)
+            .where(Vacancy.published_at < cutoff, Vacancy.deleted_at.is_(None))
+            .values(deleted_at=now)
+        )
         await db.commit()
-    deleted = result.rowcount
-    if deleted:
+    marked = result.rowcount
+    if marked:
         await cache_clear_pattern("analytics:*")
-        logger.info("Cleanup: deleted %d vacancies older than %d days", deleted, VACANCY_TTL_DAYS)
-    return deleted
+        logger.info("Cleanup: soft-deleted %d vacancies older than %d days", marked, VACANCY_TTL_DAYS)
+    return marked
 
 
 @celery_app.task(name="app.tasks.run_cleanup")
