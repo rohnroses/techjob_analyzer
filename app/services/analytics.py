@@ -1,7 +1,7 @@
 import hashlib
 import json
 
-from sqlalchemy import func, select, text
+from sqlalchemy import ARRAY, String, bindparam, func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.cache import cache_get, cache_get_or_set, cache_set
@@ -51,7 +51,11 @@ def _build_vacancy_filters(
         clauses.append("AND employment = :employment")
         params["employment"] = employment
     if skill:
-        clauses.append("AND skills IS NOT NULL AND :skill = ANY(skills)")
+        clauses.append(
+            "AND skills IS NOT NULL AND EXISTS ("
+            "SELECT 1 FROM unnest(skills) AS s WHERE lower(s) = lower(:skill)"
+            ")"
+        )
         params["skill"] = skill
     if category:
         category_skills = get_category_skills(category)
@@ -797,44 +801,57 @@ async def get_skill_gap(
 
     filters_sql, params = _build_vacancy_filters(source=source)
 
+    # normalize user_skills to canonical casing stored in DB
+    user_skills_lower = [s.lower() for s in user_skills]
+    norm_stmt = text("""
+        SELECT DISTINCT s FROM (SELECT unnest(skills) AS s FROM vacancies) t
+        WHERE lower(s) = ANY(:skills_lower)
+    """)
+    norm_rows = (await db.execute(norm_stmt, {"skills_lower": user_skills_lower})).fetchall()
+    canonical_skills = [r[0] for r in norm_rows] if norm_rows else user_skills
+
     total_stmt = text(f"SELECT COUNT(*) FROM vacancies WHERE 1=1 {filters_sql}")
     total = int((await db.execute(total_stmt, params)).scalar() or 0)
 
     if not total:
         return {"total_vacancies": 0, "matched_vacancies": 0, "match_pct": 0.0, "missing_skills": []}
 
+    _arr_param = bindparam("user_skills", type_=ARRAY(String))
     matched_stmt = text(f"""
         SELECT COUNT(*) FROM vacancies
         WHERE 1=1 {filters_sql}
-          AND skills && ARRAY[:user_skills]::text[]
-    """)
-    matched = int((await db.execute(matched_stmt, {**params, "user_skills": user_skills})).scalar() or 0)
+          AND skills && :user_skills
+    """).bindparams(_arr_param)
+    matched = int((await db.execute(matched_stmt, {**params, "user_skills": canonical_skills})).scalar() or 0)
 
+    _arr_param2 = bindparam("user_skills", type_=ARRAY(String))
     missing_stmt = text(f"""
         SELECT skill, COUNT(*) AS cnt
         FROM vacancies, unnest(skills) AS skill
         WHERE 1=1 {filters_sql}
-          AND skills && ARRAY[:user_skills]::text[]
-          AND NOT (ARRAY[:user_skills]::text[] @> ARRAY[skill])
+          AND skills && :user_skills
+          AND NOT (:user_skills @> ARRAY[skill]::varchar[])
           AND skill IS NOT NULL AND skill != ''
         GROUP BY skill
         ORDER BY cnt DESC
         LIMIT 10
-    """)
-    missing_rows = list((await db.execute(missing_stmt, {**params, "user_skills": user_skills})))
+    """).bindparams(_arr_param2)
+    missing_rows = list((await db.execute(missing_stmt, {**params, "user_skills": canonical_skills})))
 
     missing_skills = []
     for r in missing_rows:
+        _arr_p_new = bindparam("new_skill", type_=ARRAY(String))
+        _arr_p_usr = bindparam("user_skills", type_=ARRAY(String))
         extra_stmt = text(f"""
             SELECT COUNT(*) FROM vacancies
             WHERE 1=1 {filters_sql}
-              AND skills && ARRAY[:new_skill]::text[]
-              AND NOT (skills && ARRAY[:user_skills]::text[])
-        """)
+              AND skills && :new_skill
+              AND NOT (skills && :user_skills)
+        """).bindparams(_arr_p_new, _arr_p_usr)
         extra = int((await db.execute(extra_stmt, {
             **params,
             "new_skill": [r.skill],
-            "user_skills": user_skills,
+            "user_skills": canonical_skills,
         })).scalar() or 0)
         missing_skills.append({"skill": r.skill, "co_occurrence": int(r.cnt), "extra_vacancies": extra})
 
