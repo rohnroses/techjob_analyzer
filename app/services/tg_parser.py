@@ -247,12 +247,14 @@ async def fetch_tg_vacancies() -> list[dict[str, Any]]:
         parsed_by_source_id: dict[str, dict[str, Any]] = {}
         semaphore = asyncio.Semaphore(AI_PARSE_CONCURRENCY)
         collected_at = datetime.now(timezone.utc)
+        any_channel_failed = False
 
         for channel in settings.TELEGRAM_CHANNELS:
             try:
                 messages = await _collect_channel_messages(client, channel, cutoff)
             except Exception:
                 logger.exception("Failed to read Telegram channel %s", channel)
+                any_channel_failed = True
                 continue
 
             tasks = [_parse_message_with_limit(channel, message, semaphore) for message in messages]
@@ -264,7 +266,13 @@ async def fetch_tg_vacancies() -> list[dict[str, Any]]:
                     continue
                 parsed_by_source_id[parsed["source_id"]] = parsed
 
-        await redis.set(TG_LAST_RUN_CACHE_KEY, collected_at.isoformat(), ex=86400 * 7)
+        if any_channel_failed:
+            # Don't advance the cutoff — next run will retry from the same point.
+            # Upsert handles re-processing of already-seen messages safely.
+            logger.warning("Some Telegram channels failed; last_run_ts not advanced to avoid missing messages")
+        else:
+            await redis.set(TG_LAST_RUN_CACHE_KEY, collected_at.isoformat(), ex=86400 * 7)
+
         return list(parsed_by_source_id.values())
     finally:
         await client.disconnect()
