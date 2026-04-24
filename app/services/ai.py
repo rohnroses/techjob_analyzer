@@ -27,6 +27,12 @@ from app.services.value_labels import EMPLOYMENT_LABELS, EXPERIENCE_LABELS
 
 client = AsyncGroq(api_key=settings.GROQ_API_KEY)
 
+SKILL_FETCH_LIMIT = 200
+SKILL_FETCH_LIMIT_LARGE = 300
+SALARY_TOP_LIMIT = 15
+SALARY_THRESHOLD_KZT = 800_000
+SHORT_LIST_LIMIT = 6
+
 SYSTEM_PROMPT = """Ты — аналитик IT-рынка труда Казахстана. У тебя есть данные из собранной выборки вакансий hh.kz, Telegram-каналов или их комбинации, а не полный индекс рынка.
 Отвечай только на основе предоставленных данных. Будь конкретным — называй цифры.
 Не выдавай показатели выборки за полный объём рынка. Если пользователь спрашивает так, будто это весь рынок, аккуратно уточни, что вывод сделан по собранной выборке.
@@ -71,7 +77,7 @@ TRACKED_SKILLS = [
     "PHP", "1C", "Django", "FastAPI", "React", "Vue", "Angular", "Node.js", "Next.js",
     "Spring Boot", "React Native", "SQL", "PostgreSQL", "Redis", "Kafka", "Data Science",
     "Machine Learning", "Data Engineering", "Data Analytics", "Docker", "Kubernetes", "AWS",
-    "Terraform", "Linux", "Backend", "Frontend", "fullstack", "QA", "DevOps", "Android", "iOS",
+    "Terraform", "Linux", "Backend", "Frontend", "Fullstack", "QA", "DevOps", "Android", "iOS",
 ]
 
 EXPERIENCE_KEYWORDS = {
@@ -205,8 +211,6 @@ def _detect_answer_mode(question: str) -> str:
         return "source"
     if _is_speculative_question(question):
         return "speculative"
-    if "недооцен" in q:
-        return "undervalued"
     if any(word in q for word in ["сравн", "compare", "vs", "или"]):
         return "comparison"
     if any(word in q for word in ["компан", "работодател", "employer", "company"]):
@@ -422,7 +426,7 @@ async def _count_vacancies_with_any_skills(db, skills: list[str], source: str = 
     return int(result.scalar() or 0)
 
 
-async def _top_skills_in_high_salary_vacancies(db, source: str, threshold_kzt: int = 800000, limit: int = 8) -> list[dict]:
+async def _top_skills_in_high_salary_vacancies(db, source: str, threshold_kzt: int = SALARY_THRESHOLD_KZT, limit: int = 8) -> list[dict]:
     query = f"""
         WITH salary_vacancies AS (
             SELECT skills
@@ -522,14 +526,18 @@ async def _build_source_answer(question: str, db, source: str) -> str:
     q = question.lower()
     skill = mentioned[0] if len(mentioned) == 1 else None
 
-    hh_summary = await get_summary(db, source="hh")
-    tg_summary = await get_summary(db, source="telegram")
+    hh_summary, tg_summary = await asyncio.gather(
+        get_summary(db, source="hh"),
+        get_summary(db, source="telegram"),
+    )
 
     if skill:
-        hh_skills = await get_top_skills(db, limit=300, source="hh")
-        tg_skills = await get_top_skills(db, limit=300, source="telegram")
-        hh_salaries = await get_salary_by_skill(db, limit=300, source="hh")
-        tg_salaries = await get_salary_by_skill(db, limit=300, source="telegram")
+        hh_skills, tg_skills, hh_salaries, tg_salaries = await asyncio.gather(
+            get_top_skills(db, limit=SKILL_FETCH_LIMIT_LARGE, source="hh"),
+            get_top_skills(db, limit=SKILL_FETCH_LIMIT_LARGE, source="telegram"),
+            get_salary_by_skill(db, limit=SKILL_FETCH_LIMIT_LARGE, source="hh"),
+            get_salary_by_skill(db, limit=SKILL_FETCH_LIMIT_LARGE, source="telegram"),
+        )
 
         hh_count = next((row["count"] for row in hh_skills if row["skill"] == skill), 0)
         tg_count = next((row["count"] for row in tg_skills if row["skill"] == skill), 0)
@@ -594,7 +602,7 @@ async def _build_source_answer(question: str, db, source: str) -> str:
 
 
 async def _build_undervalued_answer(db, source: str) -> str:
-    skill_rows = await get_top_skills(db, limit=300, source=source)
+    skill_rows = await get_top_skills(db, limit=SKILL_FETCH_LIMIT_LARGE, source=source)
     salary_rows = await get_salary_by_skill(db, limit=100, source=source)
     count_map = {row["skill"]: row["count"] for row in skill_rows}
     candidates = []
@@ -623,6 +631,145 @@ async def _build_undervalued_answer(db, source: str) -> str:
         "",
         "Вывод",
         "• Это не окончательный вердикт по рынку, а shortlist навыков, где зарплата выглядит сильной относительно объёма спроса.",
+    ])
+    return "\n".join(lines)
+
+
+async def _build_top_median_salary_answer(db, source: str) -> str:
+    rows = await get_salary_by_skill(db, limit=SALARY_TOP_LIMIT, source=source)
+    rows = [row for row in rows if row["vacancy_count"] > 0 and row["median_salary_kzt"] > 0]
+    rows.sort(key=lambda row: (row["median_salary_kzt"], row["vacancy_count"]), reverse=True)
+    top = rows[:5]
+    if not top:
+        return "По текущей выборке недостаточно данных, чтобы показать лидеров по медианной зарплате."
+
+    lines = [
+        "Короткий вывод",
+        f"• Самая высокая медианная зарплата в текущей выборке у {top[0]['skill']}.",
+        "",
+        "Лидеры по медианной зарплате",
+    ]
+    for row in top:
+        lines.append(
+            f"• {row['skill']}: медиана {_fmt_salary(row['median_salary_kzt'])}, "
+            f"средняя {_fmt_salary(row['avg_salary_kzt'])}, "
+            f"выборка {_fmt_int(row['vacancy_count'])} вакансий."
+        )
+    lines.extend([
+        "",
+        "Вывод",
+        "• Здесь важно смотреть именно на медиану: она лучше сглаживает выбросы, чем средняя зарплата.",
+    ])
+    return "\n".join(lines)
+
+
+async def _build_salary_gap_answer(db, source: str) -> str:
+    rows = await get_salary_by_skill(db, limit=50, source=source)
+    rows = [row for row in rows if row["vacancy_count"] > 0 and row["avg_salary_kzt"] > 0 and row["median_salary_kzt"] > 0]
+    enriched = []
+    for row in rows:
+        gap = row["avg_salary_kzt"] - row["median_salary_kzt"]
+        if gap <= 0:
+            continue
+        enriched.append({**row, "gap_kzt": gap})
+    enriched.sort(key=lambda row: (row["gap_kzt"], row["vacancy_count"]), reverse=True)
+    top = enriched[:5]
+    if not top:
+        return "По текущей выборке недостаточно данных, чтобы показать навыки с самым большим разрывом между средней и медианной зарплатой."
+
+    lines = [
+        "Короткий вывод",
+        f"• Самый большой разрыв между средней и медианной зарплатой сейчас у {top[0]['skill']}.",
+        "",
+        "Навыки с самым большим разрывом",
+    ]
+    for row in top:
+        lines.append(
+            f"• {row['skill']}: средняя {_fmt_salary(row['avg_salary_kzt'])}, "
+            f"медиана {_fmt_salary(row['median_salary_kzt'])}, "
+            f"разрыв {_fmt_salary(row['gap_kzt'])}, "
+            f"выборка {_fmt_int(row['vacancy_count'])} вакансий."
+        )
+    lines.extend([
+        "",
+        "Вывод",
+        "• Большой разрыв обычно означает, что среднюю зарплату тянут вверх отдельные высокие офферы, а медиана показывает более типичный уровень.",
+    ])
+    return "\n".join(lines)
+
+
+async def _build_salary_histogram_answer(db, source: str) -> str:
+    rows = await get_salary_histogram(db, source=source)
+    rows = [row for row in rows if row["count"] > 0]
+    if not rows:
+        return "По текущей выборке недостаточно данных, чтобы показать распределение вакансий по зарплатным диапазонам."
+
+    leader = max(rows, key=lambda row: row["count"])
+    total = sum(row["count"] for row in rows)
+
+    lines = [
+        "Короткий вывод",
+        f"• Больше всего вакансий с указанной зарплатой сейчас в диапазоне {leader['bucket']}.",
+        "",
+        "Распределение по диапазонам",
+    ]
+    for row in rows:
+        lines.append(f"• {row['bucket']}: {_fmt_int(row['count'])} вакансий.")
+    lines.extend([
+        "",
+        "Вывод",
+        f"• Всего в этом распределении {_fmt_int(total)} вакансий с указанной зарплатой.",
+    ])
+    return "\n".join(lines)
+
+
+async def _build_structured_region_salary_answer(question: str, db, source: str) -> str | None:
+    q = question.lower()
+    if not any(word in q for word in ["зарплат", "salary", "оклад", "плат", "доход"]):
+        return None
+
+    regions = await _detect_regions(question, db, source)
+    if len(regions) < 2:
+        return None
+
+    mentioned = _detect_mentioned_skills(question)
+    category = _detect_category(question)
+    single_skill = mentioned[0] if len(mentioned) == 1 else None
+    region_rows = await get_region_stats(
+        db,
+        limit=50,
+        source=source,
+        skill=single_skill,
+        category=category,
+    )
+    region_map = {row["region"]: row for row in region_rows}
+    selected = [region_map[region] for region in regions if region in region_map and region_map[region]["avg_salary_kzt"] > 0]
+    if len(selected) < 2:
+        return None
+
+    selected.sort(key=lambda row: row["avg_salary_kzt"], reverse=True)
+    leader = selected[0]
+    runner_up = selected[1]
+    diff = leader["avg_salary_kzt"] - runner_up["avg_salary_kzt"]
+    focus = single_skill if single_skill else SKILL_CATEGORY_LABELS[category] if category else "этому срезу"
+
+    lines = [
+        "Короткий вывод",
+        f"• По {focus} выше зарплаты в {leader['region']}.",
+        "",
+        "Сравнение по регионам",
+    ]
+    for row in selected:
+        lines.append(
+            f"• {row['region']}: средняя {_fmt_salary(row['avg_salary_kzt'])}, "
+            f"медиана {_fmt_salary(row['median_salary_kzt'])}, "
+            f"зарплата указана в {_fmt_int(row['with_salary'])} из {_fmt_int(row['vacancy_count'])} вакансий."
+        )
+    lines.extend([
+        "",
+        "Вывод",
+        f"• Разница по средней зарплате между этими регионами составляет {_fmt_salary(diff)}.",
+        "• Вакансии без зарплаты здесь означают только пропуск в данных и не считаются нулевой оплатой.",
     ])
     return "\n".join(lines)
 
@@ -703,7 +850,7 @@ async def _build_speculative_answer(question: str, db, source: str) -> str:
     if "хорошая ставка" in q and len(mentioned) == 1:
         skill = mentioned[0]
         trend = await get_monthly_trends(db, source=source, skill=skill)
-        rows = await get_salary_by_skill(db, limit=300, source=source)
+        rows = await get_salary_by_skill(db, limit=SKILL_FETCH_LIMIT_LARGE, source=source)
         salary = next((row for row in rows if row["skill"] == skill), None)
         trend_tail = ", ".join(f"{point['month']}: {point['count']}" for point in trend[-4:])
         return "\n".join([
@@ -774,7 +921,7 @@ async def _build_generic_bar_chart(question: str, db, source: str) -> dict | Non
     sources = _detect_source_mentions(question)
 
     if "недооцен" in q:
-        skill_rows = await get_top_skills(db, limit=300, source=source)
+        skill_rows = await get_top_skills(db, limit=SKILL_FETCH_LIMIT_LARGE, source=source)
         salary_rows = await get_salary_by_skill(db, limit=100, source=source)
         count_map = {row["skill"]: row["count"] for row in skill_rows}
         candidates = []
@@ -788,13 +935,13 @@ async def _build_generic_bar_chart(question: str, db, source: str) -> dict | Non
         return {"type": "generic_bar", "data": candidates[:8]}
 
     if "от 800" in q or "800k" in q or "800 k" in q:
-        rows = await _top_skills_in_high_salary_vacancies(db, source=source, threshold_kzt=800000, limit=8)
+        rows = await _top_skills_in_high_salary_vacancies(db, source=source, threshold_kzt=SALARY_THRESHOLD_KZT, limit=8)
         if rows:
             return {"type": "generic_bar", "data": rows}
 
     if "frontend" in q and "backend" in q and "data" in q:
-        backend_rows = await get_top_skills(db, limit=200, source=source, category="specializations")
-        data_rows = await get_top_skills(db, limit=200, source=source, category="data")
+        backend_rows = await get_top_skills(db, limit=SKILL_FETCH_LIMIT, source=source, category="specializations")
+        data_rows = await get_top_skills(db, limit=SKILL_FETCH_LIMIT, source=source, category="data")
         bars = [
             {"label": "Frontend", "value": next((row["count"] for row in backend_rows if row["skill"] == "Frontend"), 0)},
             {"label": "Backend", "value": next((row["count"] for row in backend_rows if row["skill"] == "Backend"), 0)},
@@ -807,10 +954,10 @@ async def _build_generic_bar_chart(question: str, db, source: str) -> dict | Non
         skill = mentioned[0] if len(mentioned) == 1 else None
         for item_source, label in [("hh", "HH"), ("telegram", "Telegram")]:
             if skill:
-                rows = await get_top_skills(db, limit=300, source=item_source)
+                rows = await get_top_skills(db, limit=SKILL_FETCH_LIMIT_LARGE, source=item_source)
                 value = next((row["count"] for row in rows if row["skill"] == skill), 0)
             elif category:
-                rows = await get_top_skills(db, limit=300, source=item_source, category=category)
+                rows = await get_top_skills(db, limit=SKILL_FETCH_LIMIT_LARGE, source=item_source, category=category)
                 value = sum(row["count"] for row in rows)
             else:
                 summary = await get_summary(db, source=item_source)
@@ -919,7 +1066,7 @@ async def build_context(db, source: str = "hh") -> str:
 
     top_skills = await get_top_skills(db, limit=20, source=source)
     grouped_skills = await get_skill_breakdown(db, limit_per_category=6, source=source)
-    salaries = await get_salary_by_skill(db, limit=15, source=source)
+    salaries = await get_salary_by_skill(db, limit=SALARY_TOP_LIMIT, source=source)
     trends = await get_monthly_trends(db, source=source)
     summary = await get_summary(db, source=source)
     regions = await get_region_stats(db, limit=8, source=source)
@@ -933,7 +1080,7 @@ async def build_context(db, source: str = "hh") -> str:
         for group in grouped_skills
     )
     salary_str = "\n".join(
-        f"  - {s['skill']}: {s['avg_salary_kzt']:,} KZT (вакансий: {s['vacancy_count']})"
+        f"  - {s['skill']}: {_fmt_salary(s['avg_salary_kzt'])} (вакансий: {s['vacancy_count']})"
         for s in salaries
     )
     trends_str = ", ".join(f"{t['month']}: {t['count']}" for t in trends[-6:])
@@ -973,19 +1120,21 @@ async def build_question_specific_context(question: str, db, source: str = "hh")
     mentioned = _detect_mentioned_skills(question)
     category = _detect_category(question)
     region = await _detect_region(question, db, source)
+    regions = await _detect_regions(question, db, source)
     experience = _detect_experience(question)
     employment = _detect_employment(question)
     q = question.lower()
     is_hype_question = _is_hype_question(question)
     wants_company = any(word in q for word in ["компан", "работодател", "employer", "company"])
     wants_region = any(word in q for word in ["регион", "город", "region", "city", "где"])
+    wants_salary = any(word in q for word in ["зарплат", "salary", "оклад", "плат", "доход"])
     single_skill = mentioned[0] if len(mentioned) == 1 else None
 
     if not any([mentioned, category, region, experience, employment, wants_company, wants_region, is_hype_question]):
         return ""
 
-    skill_rows = await get_top_skills(db, limit=200, source=source, region=region, experience=experience, employment=employment)
-    salary_rows = await get_salary_by_skill(db, limit=200, source=source, region=region, experience=experience, employment=employment)
+    skill_rows = await get_top_skills(db, limit=SKILL_FETCH_LIMIT, source=source, region=region, experience=experience, employment=employment)
+    salary_rows = await get_salary_by_skill(db, limit=SKILL_FETCH_LIMIT, source=source, region=region, experience=experience, employment=employment)
     skill_map = {row["skill"]: row["count"] for row in skill_rows}
     salary_map = {
         row["skill"]: {
@@ -1017,8 +1166,8 @@ async def build_question_specific_context(question: str, db, source: str = "hh")
         if salary is not None:
             parts.append(
                 "зарплата: "
-                f"средняя {salary['avg_salary_kzt']:,} KZT, "
-                f"медиана {salary['median_salary_kzt']:,} KZT "
+                f"средняя {_fmt_salary(salary['avg_salary_kzt'])}, "
+                f"медиана {_fmt_salary(salary['median_salary_kzt'])} "
                 f"(выборка: {salary['vacancy_count']})"
             )
         lines.append("  - " + "; ".join(parts))
@@ -1035,6 +1184,38 @@ async def build_question_specific_context(question: str, db, source: str = "hh")
                 f"медиана {row['median_salary_kzt'] or 'нет данных'}, "
                 f"последние месяцы {trend_tail or 'нет данных'}"
             )
+
+    if len(regions) >= 2:
+        region_compare_rows = await get_region_stats(
+            db,
+            limit=50,
+            source=source,
+            skill=single_skill,
+            category=category,
+            experience=experience,
+            employment=employment,
+        )
+        region_map = {row["region"]: row for row in region_compare_rows}
+        selected_regions = [region_map[item] for item in regions if item in region_map]
+        if selected_regions:
+            if wants_salary:
+                lines.append("Сравнение регионов по зарплатам:")
+                for row in selected_regions:
+                    lines.append(
+                        "  - "
+                        f"{row['region']}: средняя {row['avg_salary_kzt'] or 'нет данных'} KZT, "
+                        f"медиана {row['median_salary_kzt'] or 'нет данных'} KZT, "
+                        f"зарплата указана в {row['with_salary']} из {row['vacancy_count']} вакансий. "
+                        "Вакансии без зарплаты означают, что зарплата не указана, а не что она нулевая."
+                    )
+            else:
+                lines.append("Сравнение регионов по спросу:")
+                for row in selected_regions:
+                    lines.append(
+                        "  - "
+                        f"{row['region']}: вакансий {row['vacancy_count']}, "
+                        f"с зарплатой {row['with_salary']}, без зарплаты {row['without_salary']}."
+                    )
 
     if is_hype_question:
         hype_skills = [skill for skill in ["Machine Learning", "Data Science", "Data Engineering", "Data Analytics"] if skill_map.get(skill) or salary_map.get(skill)]
@@ -1063,10 +1244,10 @@ async def build_question_specific_context(question: str, db, source: str = "hh")
 
     filtered_skill_rows = await get_top_skills(db, limit=8, source=source, category=category, region=region, experience=experience, employment=employment)
     filtered_salary_rows = await get_salary_by_skill(db, limit=8, source=source, category=category, region=region, experience=experience, employment=employment)
-    filtered_regions = await get_region_stats(db, limit=6, source=source, skill=single_skill, category=category, experience=experience, employment=employment)
+    filtered_regions = await get_region_stats(db, limit=SHORT_LIST_LIMIT, source=source, skill=single_skill, category=category, experience=experience, employment=employment)
     filtered_experience = await get_experience_distribution(db, source=source, region=region, skill=single_skill, category=category, employment=employment)
     filtered_employment = await get_employment_distribution(db, source=source, region=region, skill=single_skill, category=category, experience=experience)
-    filtered_companies = await get_company_stats(db, limit=6, source=source, region=region, skill=single_skill, category=category, experience=experience, employment=employment)
+    filtered_companies = await get_company_stats(db, limit=SHORT_LIST_LIMIT, source=source, region=region, skill=single_skill, category=category, experience=experience, employment=employment)
     filtered_trends = await get_monthly_trends(db, source=source, region=region, skill=single_skill, category=category, experience=experience, employment=employment)
 
     if filtered_skill_rows:
@@ -1077,7 +1258,7 @@ async def build_question_specific_context(question: str, db, source: str = "hh")
     if filtered_salary_rows:
         lines.append(
             "Лидеры по зарплатам в этом срезе: "
-            + ", ".join(f"{row['skill']} ({row['avg_salary_kzt']:,} KZT)" for row in filtered_salary_rows[:5])
+            + ", ".join(f"{row['skill']} ({_fmt_salary(row['avg_salary_kzt'])})" for row in filtered_salary_rows[:5])
         )
     if filtered_regions:
         lines.append(
@@ -1152,7 +1333,7 @@ async def build_chart_data(question: str, db, source: str = "hh") -> dict:
     if chart_type == "salaries":
         data = await get_salary_by_skill(
             db,
-            limit=15,
+            limit=SALARY_TOP_LIMIT,
             source=source,
             category=category,
             region=region,
@@ -1259,6 +1440,39 @@ async def stream_answer(question: str, db, source: str = "hh") -> AsyncIterator[
         yield f"\x00CHART\x00{json.dumps(chart, ensure_ascii=False)}"
         return
 
+    q_lower = question.lower()
+    if _detect_chart_type(question) == "salary_histogram":
+        answer = await _build_salary_histogram_answer(db, source)
+        async for chunk in _stream_prebuilt_text(answer):
+            yield chunk
+        chart = await build_chart_data(question, db, source)
+        yield f"\x00CHART\x00{json.dumps(chart, ensure_ascii=False)}"
+        return
+
+    if any(word in q_lower for word in ["разрыв", "gap", "отрыв", "между средней и медианной", "между средн", "между медиан"]):
+        answer = await _build_salary_gap_answer(db, source)
+        async for chunk in _stream_prebuilt_text(answer):
+            yield chunk
+        chart = await build_chart_data(question, db, source)
+        yield f"\x00CHART\x00{json.dumps(chart, ensure_ascii=False)}"
+        return
+
+    if "медиан" in q_lower and any(word in q_lower for word in ["зарплат", "salary", "оплач"]):
+        answer = await _build_top_median_salary_answer(db, source)
+        async for chunk in _stream_prebuilt_text(answer):
+            yield chunk
+        chart = await build_chart_data(question, db, source)
+        yield f"\x00CHART\x00{json.dumps(chart, ensure_ascii=False)}"
+        return
+
+    structured_region_salary_answer = await _build_structured_region_salary_answer(question, db, source)
+    if structured_region_salary_answer is not None:
+        async for chunk in _stream_prebuilt_text(structured_region_salary_answer):
+            yield chunk
+        chart = await build_chart_data(question, db, source)
+        yield f"\x00CHART\x00{json.dumps(chart, ensure_ascii=False)}"
+        return
+
     if "недооцен" in question.lower():
         answer = await _build_undervalued_answer(db, source)
         async for chunk in _stream_prebuilt_text(answer):
@@ -1275,10 +1489,8 @@ async def stream_answer(question: str, db, source: str = "hh") -> AsyncIterator[
         yield f"\x00CHART\x00{json.dumps(chart, ensure_ascii=False)}"
         return
 
-    context, question_context = await asyncio.gather(
-        build_context(db, source),
-        build_question_specific_context(question, db, source),
-    )
+    context = await build_context(db, source)
+    question_context = await build_question_specific_context(question, db, source)
     answer_mode = _detect_answer_mode(question)
     category = _detect_category(question)
     chart_type = _detect_chart_type(question)

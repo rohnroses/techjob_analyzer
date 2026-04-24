@@ -1,8 +1,12 @@
+import json
+import logging
+
 from fastapi import APIRouter
 from fastapi.responses import StreamingResponse
 from groq import RateLimitError
 from pydantic import BaseModel
-import json
+
+logger = logging.getLogger(__name__)
 
 from app.deps import CurrentUser, DbDep
 from app.services.ai import stream_answer
@@ -38,7 +42,8 @@ async def chat(payload: ChatRequest, db: DbDep, current_user: CurrentUser):
                 )
                 + "\n\n"
             )
-        except Exception:
+        except Exception as e:
+            logger.error("AI chat unhandled error: %s", e, exc_info=True)
             yield f"data: {json.dumps('AI временно недоступен из-за ошибки на сервере. Попробуйте позже.', ensure_ascii=False)}\n\n"
 
         if chart_json:
