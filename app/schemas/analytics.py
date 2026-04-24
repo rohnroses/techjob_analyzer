@@ -109,6 +109,8 @@ class MissingSkill(BaseModel):
     skill: str
     co_occurrence: int
     extra_vacancies: int
+    avg_salary_kzt: int | None
+    priority_score: int
 
 
 class SkillGapResult(BaseModel):

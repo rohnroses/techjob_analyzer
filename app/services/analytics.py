@@ -1,3 +1,4 @@
+import asyncio
 import hashlib
 import json
 
@@ -838,8 +839,11 @@ async def get_skill_gap(
     """).bindparams(_arr_param2)
     missing_rows = list((await db.execute(missing_stmt, {**params, "user_skills": canonical_skills})))
 
-    missing_skills = []
-    for r in missing_rows:
+    candidate_skills = [r.skill for r in missing_rows]
+
+    # batch: extra vacancies for each candidate
+    extra_tasks = []
+    for skill in candidate_skills:
         _arr_p_new = bindparam("new_skill", type_=ARRAY(String))
         _arr_p_usr = bindparam("user_skills", type_=ARRAY(String))
         extra_stmt = text(f"""
@@ -848,12 +852,38 @@ async def get_skill_gap(
               AND skills && :new_skill
               AND NOT (skills && :user_skills)
         """).bindparams(_arr_p_new, _arr_p_usr)
-        extra = int((await db.execute(extra_stmt, {
-            **params,
-            "new_skill": [r.skill],
-            "user_skills": canonical_skills,
-        })).scalar() or 0)
-        missing_skills.append({"skill": r.skill, "co_occurrence": int(r.cnt), "extra_vacancies": extra})
+        extra_tasks.append(db.execute(extra_stmt, {**params, "new_skill": [skill], "user_skills": canonical_skills}))
+
+    salary_sql = _salary_case_sql()
+    skills_lower = [s.lower() for s in candidate_skills]
+    sal_stmt = text(f"""
+        SELECT lower(s) AS skill_lower, ROUND(AVG({salary_sql})) AS avg_sal
+        FROM vacancies, unnest(skills) AS s
+        WHERE 1=1 {filters_sql}
+          AND lower(s) = ANY(:skills_lower)
+          AND {salary_sql} IS NOT NULL
+        GROUP BY lower(s)
+    """)
+    extra_results, sal_result = await asyncio.gather(
+        asyncio.gather(*extra_tasks),
+        db.execute(sal_stmt, {**params, "skills_lower": skills_lower}),
+    )
+    sal_map = {row.skill_lower: int(row.avg_sal) for row in sal_result if row.avg_sal}
+
+    missing_skills = []
+    for r, extra_res in zip(missing_rows, extra_results):
+        extra = int(extra_res.scalar() or 0)
+        avg_sal = sal_map.get(r.skill.lower())
+        priority = extra * (avg_sal or 0) // 1_000_000
+        missing_skills.append({
+            "skill": r.skill,
+            "co_occurrence": int(r.cnt),
+            "extra_vacancies": extra,
+            "avg_salary_kzt": avg_sal,
+            "priority_score": priority,
+        })
+
+    missing_skills.sort(key=lambda x: x["priority_score"], reverse=True)
 
     result = {
         "total_vacancies": total,
