@@ -22,6 +22,19 @@ HH_SEARCH_AREA_KAZAKHSTAN = 40
 MAX_PAGES_PER_QUERY = 20
 DETAIL_FETCH_SLEEP_SECONDS = 0.15
 
+# Поиск по должностям — полный текст, высокая точность
+ROLE_SEARCH_QUERIES = [
+    "разработчик", "developer", "программист",
+    "data engineer", "data scientist", "data analyst", "аналитик данных",
+    "devops engineer", "devops инженер", "системный администратор",
+    "qa engineer", "qa инженер", "тестировщик",
+    "android разработчик", "ios разработчик", "mobile developer",
+    "1с разработчик", "machine learning engineer", "ml engineer",
+    "системный аналитик", "bi аналитик", "tech lead", "team lead разработки",
+    "solution architect", "cloud engineer", "security engineer",
+]
+
+# Поиск по технологиям — только в названии вакансии, без мусора
 TECH_SEARCH_QUERIES = [
     "Python", "JavaScript", "Java", "Go", "C++", "C#", "PHP",
     "React", "Vue", "Angular", "Node.js", "Django", "FastAPI",
@@ -87,7 +100,7 @@ IT_TITLE_PATTERN = re.compile(
     r"\b("
     r"developer|engineer|architect|programmer|qa|devops|sre|data|analyst|scientist|"
     r"frontend|backend|fullstack|mobile|android|ios|cto|tech lead|team lead|"
-    r"разработчик|инженер|архитектор|аналитик|тестировщик|администратор|"
+    r"разработчик|инженер|архитектор|аналитик|тестировщик|системный администратор|администратор бд|администратор баз|администратор сервер|"
     r"девопс|дата|программист|тимлид|лид|unity|security|bi|sysadmin"
     r")\b",
     re.I,
@@ -99,8 +112,21 @@ NON_IT_TITLE_PATTERN = re.compile(
     r"официант|бармен|повар|кассир|фармацевт|товаровед|геолог|сварщик|"
     r"прораб|логопед|массажист|ветеринар|агроном|зоотехник|риелтор|"
     r"нотариус|архивариус|библиотекар|делопроизводитель|воспитател|"
-    r"переводчик|смм|smm.менеджер"
-    r")\b",
+    r"переводчик|смм|smm.менеджер|"
+    r"оператор 1|оператор производства|"
+    r"welding engineer|hse engineer|rf.engineer|"
+    r"финансовый аналитик|финансовый менеджер|экономист-аналитик|"
+    r"офис.менеджер|помощник бухгалтера|ассистент коммерческого|"
+    r"менеджер по кадрам|менеджер по продажам|"
+    r"преподаватель по бухгалтерск|методолог.*hr|"
+    r"специалист по лабораторному|сервисный инженер.*ремонт|"
+    r"супервайзер по обеспечению и контролю|"
+    r"инженер.{0,5}(асутп|асу тп|геотехн|схемотехн|телемеханик|нормирован)|"
+    r"инженер по качеству в|инженер по контролю качества \(ов|"
+    r"администратор (магазин|торгов|фитнес|стоматолог|балетн|по работе с клиент)|"
+    r"аналитик по продажам|аналитик регулирования|аналитик по мониторингу цб|"
+    r"аналитик отдела экономическ|qa\/qc|qc\/qa"
+    r")",
     re.I,
 )
 
@@ -125,13 +151,16 @@ def _extract_initial_state(html: str) -> dict[str, Any]:
     return json.loads(unescape(match.group(1)))
 
 
-async def _fetch_search_state(client: httpx.AsyncClient, query: str, page: int) -> dict[str, Any]:
+async def _fetch_search_state(client: httpx.AsyncClient, query: str, page: int, search_field: str | None = None) -> dict[str, Any]:
     last_exc: Exception | None = None
     for attempt in range(RETRY_ATTEMPTS):
         try:
+            params: dict = {"text": query, "area": HH_SEARCH_AREA_KAZAKHSTAN, "page": page}
+            if search_field:
+                params["search_field"] = search_field
             response = await client.get(
                 f"{HH_SEARCH_BASE}{HH_SEARCH_PATH}",
-                params={"text": query, "area": HH_SEARCH_AREA_KAZAKHSTAN, "page": page},
+                params=params,
             )
             response.raise_for_status()
             return _extract_initial_state(response.text)
@@ -262,11 +291,17 @@ async def fetch_all_tech_vacancies() -> list[dict[str, Any]]:
         "Accept-Language": "ru-RU,ru;q=0.9,en-US;q=0.8,en;q=0.7",
     }
 
+    # (query, search_field) — должностные запросы ищут везде, технологические только в тайтле
+    all_queries = (
+        [(q, None) for q in ROLE_SEARCH_QUERIES] +
+        [(q, "name") for q in TECH_SEARCH_QUERIES]
+    )
+
     async with httpx.AsyncClient(timeout=30, headers=headers, follow_redirects=True) as client:
-        for query in TECH_SEARCH_QUERIES:
+        for query, search_field in all_queries:
             for page in range(MAX_PAGES_PER_QUERY):
                 try:
-                    state = await _fetch_search_state(client, query, page)
+                    state = await _fetch_search_state(client, query, page, search_field=search_field)
                 except Exception as exc:
                     logger.error("HH: gave up on query=%r page=%d after %d attempts: %s", query, page, RETRY_ATTEMPTS, exc)
                     break

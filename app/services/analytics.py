@@ -279,7 +279,7 @@ async def get_region_stats(
     experience: str | None = None,
     employment: str | None = None,
 ) -> list[dict]:
-    key = _cache_key("region_stats", source=source, skill=skill, category=category,
+    key = _cache_key("region_stats_v2", source=source, skill=skill, category=category,
                      experience=experience, employment=employment, limit=limit)
     cached = await cache_get(key)
     if cached is not None:
@@ -298,7 +298,8 @@ async def get_region_stats(
             COUNT(*) as vacancy_count,
             COUNT(*) FILTER (WHERE salary_from IS NOT NULL OR salary_to IS NOT NULL) as with_salary,
             COUNT(*) FILTER (WHERE salary_from IS NULL AND salary_to IS NULL) as without_salary,
-            ROUND(AVG({_salary_case_sql()})) as avg_salary_kzt
+            ROUND(AVG({_salary_case_sql()})) as avg_salary_kzt,
+            ROUND((PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY {_salary_case_sql()}))::numeric) as median_salary_kzt
         FROM vacancies
         WHERE 1 = 1
           {filters_sql}
@@ -314,6 +315,7 @@ async def get_region_stats(
             "with_salary": row.with_salary,
             "without_salary": row.without_salary,
             "avg_salary_kzt": int(row.avg_salary_kzt or 0),
+            "median_salary_kzt": int(row.median_salary_kzt or 0),
         }
         for row in result
     ]
