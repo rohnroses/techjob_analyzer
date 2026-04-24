@@ -6,7 +6,7 @@ from fastapi import APIRouter, HTTPException
 from fastapi.responses import StreamingResponse
 from sqlalchemy import desc, select
 
-from app.deps import AdminUser, CurrentUser, DbDep
+from app.deps import AdminUser, DbDep
 from app.models import ParseRun
 from app.schemas.parser import ParseRunOut, TriggerResponse
 
@@ -17,7 +17,7 @@ STREAM_TIMEOUT = 7200     # максимум 2 часа
 
 
 @router.get("/runs", response_model=list[ParseRunOut])
-async def get_runs(db: DbDep, current_user: CurrentUser):
+async def get_runs(db: DbDep, admin: AdminUser):
     result = await db.execute(select(ParseRun).order_by(desc(ParseRun.datetime_created)).limit(20))
     return result.scalars().all()
 
@@ -30,26 +30,41 @@ async def trigger_parse(parse_type: str, admin: AdminUser, db: DbDep):
     from datetime import datetime, timezone
     from app.tasks import run_parse_with_id, run_tg_parse_with_id
 
+    existing_run = await db.execute(
+        select(ParseRun)
+        .where(ParseRun.parse_type == parse_type, ParseRun.status == "running")
+        .order_by(desc(ParseRun.started_at))
+        .limit(1)
+    )
+    if existing_run.scalar_one_or_none():
+        raise HTTPException(status_code=409, detail=f"{parse_type} parse is already running")
+
     run = ParseRun(
         parse_type=parse_type,
-        status="running",
-        started_at=datetime.now(timezone.utc),
+        status="pending",
     )
     db.add(run)
     await db.commit()
     await db.refresh(run)
 
     run_id_str = str(run.id)
-    if parse_type == "hh":
-        task = run_parse_with_id.delay(run_id_str)
-    else:
-        task = run_tg_parse_with_id.delay(run_id_str)
+    try:
+        if parse_type == "hh":
+            task = run_parse_with_id.delay(run_id_str)
+        else:
+            task = run_tg_parse_with_id.delay(run_id_str)
+    except Exception as exc:
+        run.status = "failed"
+        run.finished_at = datetime.now(timezone.utc)
+        run.error = f"Failed to enqueue parse task: {exc}"
+        await db.commit()
+        raise HTTPException(status_code=503, detail="Failed to enqueue parse task")
 
     return TriggerResponse(task_id=task.id, run_id=run.id, status="queued")
 
 
 @router.get("/runs/{run_id}/stream")
-async def stream_run_status(run_id: str, db: DbDep, current_user: CurrentUser):
+async def stream_run_status(run_id: str, db: DbDep, admin: AdminUser):
     try:
         uid = uuid.UUID(run_id)
     except ValueError:

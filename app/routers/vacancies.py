@@ -28,7 +28,7 @@ async def list_vacancies(
     date_to: datetime | None = Query(default=None),
     with_salary: bool | None = Query(default=None),
 ):
-    filters = []
+    filters = [Vacancy.deleted_at.is_(None)]
     if source and source != "all":
         filters.append(Vacancy.source == source)
     if region:
@@ -74,7 +74,9 @@ async def get_vacancy(vacancy_id: str, db: DbDep, current_user: CurrentUser):
     except ValueError:
         raise HTTPException(status_code=400, detail="Invalid vacancy id")
 
-    result = await db.execute(select(Vacancy).where(Vacancy.id == uid))
+    result = await db.execute(
+        select(Vacancy).where(Vacancy.id == uid, Vacancy.deleted_at.is_(None))
+    )
     vacancy = result.scalar_one_or_none()
     if not vacancy:
         raise HTTPException(status_code=404, detail="Vacancy not found")

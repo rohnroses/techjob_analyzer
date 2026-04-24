@@ -147,6 +147,65 @@ async def _acquire_parse_run(parse_type: str) -> UUID | None:
         await redis.delete(lock_key)
 
 
+async def _activate_requested_run(run_id: UUID, parse_type: str) -> bool:
+    from app.core.cache import get_redis
+    from app.core.db import CelerySessionLocal as SessionLocal
+    from app.models.parse_run import ParseRun
+
+    redis = get_redis()
+    lock_key = f"parse_acquire_lock:{parse_type}"
+    acquired = await redis.set(lock_key, "1", nx=True, ex=30)
+    if not acquired:
+        logger.info("Skipping %s parse activation for %s: another worker is acquiring a run", parse_type, run_id)
+        return False
+
+    try:
+        async with SessionLocal() as db:
+            requested_run = await db.get(ParseRun, run_id)
+            if requested_run is None:
+                logger.warning("Requested %s parse run %s does not exist", parse_type, run_id)
+                return False
+
+            running_result = await db.execute(
+                select(ParseRun)
+                .where(
+                    ParseRun.status == "running",
+                    ParseRun.parse_type == parse_type,
+                    ParseRun.id != run_id,
+                )
+                .order_by(ParseRun.started_at.desc())
+            )
+            running_runs = list(running_result.scalars())
+
+            now = datetime.now(timezone.utc)
+            for stale_run in running_runs:
+                if stale_run.started_at and (now - stale_run.started_at).total_seconds() > 3600:
+                    stale_run.status = "failed"
+                    stale_run.finished_at = now
+                    stale_run.error = "Marked failed automatically: stale running parse"
+
+            active_running = [run for run in running_runs if run.status == "running"]
+            if active_running:
+                requested_run.status = "failed"
+                requested_run.finished_at = now
+                requested_run.error = f"Another {parse_type} parse is already running"
+                await db.commit()
+                return False
+
+            if requested_run.status not in {"pending", "running"}:
+                await db.commit()
+                return False
+
+            requested_run.status = "running"
+            requested_run.started_at = requested_run.started_at or now
+            requested_run.finished_at = None
+            requested_run.error = None
+            await db.commit()
+            return True
+    finally:
+        await redis.delete(lock_key)
+
+
 async def _finish_parse_run(run_id: UUID, *, status: str, vacancies_fetched: int = 0, error: str | None = None) -> None:
     from app.core.db import CelerySessionLocal as SessionLocal
     from app.models.parse_run import ParseRun
@@ -205,6 +264,11 @@ async def _parse(run_id: UUID | None = None):
         if run_id is None:
             logger.info("Skipping HH parse: another HH parse run is already active")
             return
+    else:
+        activated = await _activate_requested_run(run_id, "hh")
+        if not activated:
+            logger.info("Skipping HH parse run %s: it could not be activated", run_id)
+            return
 
     try:
         vacancies = await fetch_all_tech_vacancies()
@@ -228,6 +292,11 @@ async def _parse_tg(run_id: UUID | None = None):
         run_id = await _acquire_parse_run("telegram")
         if run_id is None:
             logger.info("Skipping Telegram parse: another Telegram parse run is already active")
+            return
+    else:
+        activated = await _activate_requested_run(run_id, "telegram")
+        if not activated:
+            logger.info("Skipping Telegram parse run %s: it could not be activated", run_id)
             return
 
     try:

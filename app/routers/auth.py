@@ -3,6 +3,7 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, HTTPException, status
 from fastapi.security import OAuth2PasswordRequestForm
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 
 from app.deps import CurrentUser, DbDep
 from app.models import User
@@ -19,7 +20,11 @@ async def register(payload: RegisterRequest, db: DbDep):
         raise HTTPException(status_code=409, detail="Email already registered")
     user = User(email=payload.email, hashed_password=hash_password(payload.password))
     db.add(user)
-    await db.commit()
+    try:
+        await db.commit()
+    except IntegrityError:
+        await db.rollback()
+        raise HTTPException(status_code=409, detail="Email already registered")
     await db.refresh(user)
     return user
 

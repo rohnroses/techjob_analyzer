@@ -458,8 +458,9 @@ async def get_summary(db: AsyncSession, source: str | None = None) -> dict:
     if cached is not None:
         return cached
 
-    total_stmt = select(func.count()).select_from(Vacancy)
+    total_stmt = select(func.count()).select_from(Vacancy).where(Vacancy.deleted_at.is_(None))
     salary_stmt = select(func.count()).select_from(Vacancy).where(
+        Vacancy.deleted_at.is_(None),
         (Vacancy.salary_from.isnot(None)) | (Vacancy.salary_to.isnot(None))
     )
     if source and source != "all":
@@ -469,10 +470,16 @@ async def get_summary(db: AsyncSession, source: str | None = None) -> dict:
     total = await db.execute(total_stmt)
     with_salary = await db.execute(salary_stmt)
     hh_total = await db.execute(
-        select(func.count()).select_from(Vacancy).where(Vacancy.source == "hh")
+        select(func.count()).select_from(Vacancy).where(
+            Vacancy.source == "hh",
+            Vacancy.deleted_at.is_(None),
+        )
     )
     tg_total = await db.execute(
-        select(func.count()).select_from(Vacancy).where(Vacancy.source == "telegram")
+        select(func.count()).select_from(Vacancy).where(
+            Vacancy.source == "telegram",
+            Vacancy.deleted_at.is_(None),
+        )
     )
     result = {
         "total_vacancies": total.scalar(),
