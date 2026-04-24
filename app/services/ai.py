@@ -1,10 +1,13 @@
 import asyncio
 import json
+import logging
 import re
 from typing import AsyncIterator
 
 from groq import AsyncGroq
 from sqlalchemy import text
+
+logger = logging.getLogger(__name__)
 
 from app.core.config import settings
 from app.services.analytics import (
@@ -22,6 +25,7 @@ from app.services.analytics import (
     get_top_skills,
     get_trending_skills,
 )
+from app.services.ai_prompts import SYSTEM_PROMPT
 from app.services.skill_taxonomy import CATEGORY_ORDER, SKILL_CATEGORY_LABELS, get_category_skills, get_skill_category
 from app.services.value_labels import EMPLOYMENT_LABELS, EXPERIENCE_LABELS
 
@@ -32,37 +36,6 @@ SKILL_FETCH_LIMIT_LARGE = 300
 SALARY_TOP_LIMIT = 15
 SALARY_THRESHOLD_KZT = 800_000
 SHORT_LIST_LIMIT = 6
-
-SYSTEM_PROMPT = """Ты — аналитик IT-рынка труда Казахстана. У тебя есть данные из собранной выборки вакансий hh.kz, Telegram-каналов или их комбинации, а не полный индекс рынка.
-Отвечай только на основе предоставленных данных. Будь конкретным — называй цифры.
-Не выдавай показатели выборки за полный объём рынка. Если пользователь спрашивает так, будто это весь рынок, аккуратно уточни, что вывод сделан по собранной выборке.
-Если в вакансии не указана зарплата, трактуй это как пропуск в данных, а не как нулевую или низкую зарплату. Не делай вывод "в регионе низкие зарплаты" только из-за большого числа вакансий без зарплаты.
-Если вопрос узкий, сначала отвечай по ближайшей релевантной категории или навыку из контекста.
-Не повторяй один и тот же шаблон ответа. Меняй структуру в зависимости от вопроса:
-- для спроса: дай лидеров, короткий вывод и практическую интерпретацию;
-- для зарплат: назови лидеров, разницу между ними и оговори размер выборки;
-- для трендов: опиши направление динамики и самый заметный сдвиг;
-- для сравнения: сравни по нескольким метрикам и сделай вывод;
-- для категорий: явно разделяй языки, фреймворки, данные, инфраструктуру и специализации.
-Если данных мало, прямо скажи, что выборка маленькая, но всё равно дай лучший доступный вывод.
-Если в вопросе есть регион, уровень опыта, формат занятости или компания, используй именно этот срез, а не общий рынок.
-Пиши в plain text с переносами строк. Не используй markdown-жирность, таблицы и англоязычные заголовки вроде Demand или Conclusion.
-Если вопрос про сравнение, используй структуру:
-Короткий вывод
-
-Спрос
-• ...
-
-Зарплаты
-• ...
-
-Динамика
-• ...
-
-Вывод
-• ...
-Используй канонические названия навыков из данных: Python, Go, Java, FastAPI, Django и т.д.
-Отвечай на языке пользователя (русский или английский)."""
 
 CATEGORY_HINTS = {
     "languages": ["язык", "языки", "language", "languages"],
@@ -257,7 +230,7 @@ def _detect_employment(question: str) -> str | None:
     return None
 
 
-async def _detect_region(question: str, db, source: str = "hh") -> str | None:
+async def _detect_region(question: str, db, source: str = "all") -> str | None:
     q = question.lower()
     regions = await get_region_stats(db, limit=20, source=source)
     for row in regions:
@@ -271,7 +244,7 @@ async def _detect_region(question: str, db, source: str = "hh") -> str | None:
     return None
 
 
-async def _detect_regions(question: str, db, source: str = "hh") -> list[str]:
+async def _detect_regions(question: str, db, source: str = "all") -> list[str]:
     q = question.lower()
     regions = await get_region_stats(db, limit=30, source=source)
     found: list[str] = []
@@ -403,7 +376,7 @@ def _fmt_salary(value: int | None) -> str:
     return f"{_fmt_int(value)} KZT"
 
 
-async def _count_vacancies_with_any_skills(db, skills: list[str], source: str = "hh") -> int:
+async def _count_vacancies_with_any_skills(db, skills: list[str], source: str = "all") -> int:
     if not skills:
         return 0
 
@@ -455,7 +428,10 @@ async def _top_skills_in_high_salary_vacancies(db, source: str, threshold_kzt: i
         LIMIT :limit
     """
     result = await db.execute(text(query), params)
-    return [{"label": row.label, "value": int(row.value)} for row in result]
+    rows = [{"label": row.label, "value": int(row.value)} for row in result]
+    if not rows:
+        logger.warning("_top_skills_in_high_salary_vacancies: no results for threshold=%d source=%s (unknown currencies excluded via ELSE NULL)", threshold_kzt, source)
+    return rows
 
 
 async def _build_hype_answer(db, source: str) -> str:
@@ -745,7 +721,11 @@ async def _build_structured_region_salary_answer(question: str, db, source: str)
     region_map = {row["region"]: row for row in region_rows}
     selected = [region_map[region] for region in regions if region in region_map and region_map[region]["avg_salary_kzt"] > 0]
     if len(selected) < 2:
-        return None
+        names = ", ".join(regions)
+        return (
+            f"По регионам {names} недостаточно зарплатных данных для сравнения в текущей выборке.\n\n"
+            "Вакансии без указанной зарплаты не считаются нулевой оплатой — данные просто отсутствуют."
+        )
 
     selected.sort(key=lambda row: row["avg_salary_kzt"], reverse=True)
     leader = selected[0]
@@ -1056,7 +1036,7 @@ def _source_description(source: str) -> str:
     return "объединённая выборка hh.kz и Telegram-каналов"
 
 
-async def build_context(db, source: str = "hh") -> str:
+async def build_context(db, source: str = "all") -> str:
     from app.core.cache import cache_get, cache_set
 
     cache_key = f"ai_context:{source}"
@@ -1116,7 +1096,7 @@ async def build_context(db, source: str = "hh") -> str:
     return context
 
 
-async def build_question_specific_context(question: str, db, source: str = "hh") -> str:
+async def build_question_specific_context(question: str, db, source: str = "all") -> str:
     mentioned = _detect_mentioned_skills(question)
     category = _detect_category(question)
     region = await _detect_region(question, db, source)
@@ -1221,12 +1201,11 @@ async def build_question_specific_context(question: str, db, source: str = "hh")
         hype_skills = [skill for skill in ["Machine Learning", "Data Science", "Data Engineering", "Data Analytics"] if skill_map.get(skill) or salary_map.get(skill)]
         if hype_skills:
             hype_compare = await get_skills_compare(db, hype_skills, source=source)
-            total_mentions = sum(row["count"] for row in skill_rows)
             ai_ml_total = sum(row["vacancy_count"] for row in hype_compare)
             lines.append("Сигналы по AI/ML и data-направлению:")
             lines.append(
                 f"  - В выбранном AI/ML и data-сегменте {ai_ml_total} упоминаний навыков "
-                f"из {total_mentions} всех упоминаний навыков в этом срезе."
+                f"из {sum(row['count'] for row in skill_rows)} всех упоминаний навыков в этом срезе."
             )
             for row in hype_compare:
                 trend_tail = ", ".join(f"{point['month']} ({point['count']})" for point in row["monthly_trend"][-4:])
@@ -1291,7 +1270,7 @@ async def build_question_specific_context(question: str, db, source: str = "hh")
     return "Фокусный срез по вопросу:\n" + "\n".join(lines)
 
 
-async def build_chart_data(question: str, db, source: str = "hh") -> dict:
+async def build_chart_data(question: str, db, source: str = "all") -> dict:
     chart_type = _detect_chart_type(question)
     category = _detect_category(question)
     region = await _detect_region(question, db, source)
@@ -1415,7 +1394,7 @@ async def build_chart_data(question: str, db, source: str = "hh") -> dict:
     return {"type": "skills", "data": data}
 
 
-async def stream_answer(question: str, db, source: str = "hh") -> AsyncIterator[str]:
+async def stream_answer(question: str, db, source: str = "all") -> AsyncIterator[str]:
     if _is_hype_question(question):
         answer = await _build_hype_answer(db, source)
         async for chunk in _stream_prebuilt_text(answer):
