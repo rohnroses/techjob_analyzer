@@ -53,12 +53,14 @@ async def health():
         async with engine.connect() as conn:
             await conn.execute(text("SELECT 1"))
         checks["db"] = "ok"
-    except Exception:
+    except Exception as e:
+        logger.warning("Health check: DB unavailable: %s", e)
         checks["db"] = "error"
     try:
         await get_redis().ping()
         checks["redis"] = "ok"
-    except Exception:
+    except Exception as e:
+        logger.warning("Health check: Redis unavailable: %s", e)
         checks["redis"] = "error"
 
     status = "ok" if all(v == "ok" for v in checks.values()) else "degraded"

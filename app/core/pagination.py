@@ -29,5 +29,5 @@ class Page(BaseModel, Generic[T]):
 
     @classmethod
     def create(cls, items: list[T], total: int, params: PageParams) -> "Page[T]":
-        pages = (total + params.size - 1) // params.size
+        pages = max(1, (total + params.size - 1) // params.size)
         return cls(items=items, total=total, page=params.page, size=params.size, pages=pages)
