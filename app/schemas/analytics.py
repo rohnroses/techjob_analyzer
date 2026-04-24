@@ -85,6 +85,39 @@ class TrendingSkill(BaseModel):
     delta_pct: float
 
 
+class SalaryCalcCompany(BaseModel):
+    company: str
+    vacancy_count: int
+    avg_salary_kzt: int
+
+
+class SalaryCalcResult(BaseModel):
+    skill: str
+    experience: str | None
+    region: str | None
+    avg_salary_kzt: int
+    median_salary_kzt: int
+    p25_salary_kzt: int
+    p75_salary_kzt: int
+    min_salary_kzt: int
+    max_salary_kzt: int
+    sample_count: int
+    top_companies: list[SalaryCalcCompany]
+
+
+class MissingSkill(BaseModel):
+    skill: str
+    co_occurrence: int
+    extra_vacancies: int
+
+
+class SkillGapResult(BaseModel):
+    total_vacancies: int
+    matched_vacancies: int
+    match_pct: float
+    missing_skills: list[MissingSkill]
+
+
 class SkillCard(BaseModel):
     skill: str
     category: str | None

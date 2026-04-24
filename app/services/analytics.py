@@ -708,3 +708,141 @@ async def get_skill_card(
     }
     await cache_set(key, result, ANALYTICS_CACHE_TTL)
     return result
+
+
+async def get_salary_calc(
+    db: AsyncSession,
+    skill: str,
+    source: str | None = None,
+    experience: str | None = None,
+    region: str | None = None,
+) -> dict | None:
+    key = _cache_key("salary_calc", skill=skill, source=source, experience=experience, region=region)
+    cached = await cache_get(key)
+    if cached is not None:
+        return cached
+
+    filters_sql, params = _build_vacancy_filters(source=source, experience=experience, region=region, skill=skill)
+    salary_sql = _salary_case_sql()
+
+    stmt = text(f"""
+        SELECT
+            ROUND(AVG(salary_kzt))                                                     AS avg_salary_kzt,
+            ROUND(PERCENTILE_CONT(0.5)  WITHIN GROUP (ORDER BY salary_kzt)::numeric)  AS median_salary_kzt,
+            ROUND(PERCENTILE_CONT(0.25) WITHIN GROUP (ORDER BY salary_kzt)::numeric)  AS p25_salary_kzt,
+            ROUND(PERCENTILE_CONT(0.75) WITHIN GROUP (ORDER BY salary_kzt)::numeric)  AS p75_salary_kzt,
+            ROUND(MIN(salary_kzt))                                                     AS min_salary_kzt,
+            ROUND(MAX(salary_kzt))                                                     AS max_salary_kzt,
+            COUNT(*)                                                                   AS sample_count
+        FROM (
+            SELECT {salary_sql} AS salary_kzt
+            FROM vacancies
+            WHERE 1 = 1
+              {filters_sql}
+              AND {salary_sql} IS NOT NULL
+        ) t
+    """)
+    row = (await db.execute(stmt, params)).one()
+
+    if not row.sample_count:
+        return None
+
+    companies_stmt = text(f"""
+        SELECT
+            COALESCE(company, 'Не указано') AS company,
+            COUNT(*)                         AS vacancy_count,
+            ROUND(AVG({salary_sql}))         AS avg_salary_kzt
+        FROM vacancies
+        WHERE 1 = 1
+          {filters_sql}
+          AND {salary_sql} IS NOT NULL
+          AND {salary_sql} >= :median
+        GROUP BY COALESCE(company, 'Не указано')
+        HAVING COUNT(*) >= 2
+        ORDER BY avg_salary_kzt DESC
+        LIMIT 5
+    """)
+    companies_rows = await db.execute(companies_stmt, {**params, "median": int(row.median_salary_kzt or 0)})
+    top_companies = [
+        {"company": r.company, "vacancy_count": r.vacancy_count, "avg_salary_kzt": int(r.avg_salary_kzt or 0)}
+        for r in companies_rows
+    ]
+
+    result = {
+        "skill": skill,
+        "experience": experience,
+        "region": region,
+        "avg_salary_kzt": int(row.avg_salary_kzt or 0),
+        "median_salary_kzt": int(row.median_salary_kzt or 0),
+        "p25_salary_kzt": int(row.p25_salary_kzt or 0),
+        "p75_salary_kzt": int(row.p75_salary_kzt or 0),
+        "min_salary_kzt": int(row.min_salary_kzt or 0),
+        "max_salary_kzt": int(row.max_salary_kzt or 0),
+        "sample_count": int(row.sample_count),
+        "top_companies": top_companies,
+    }
+    await cache_set(key, result, ANALYTICS_CACHE_TTL)
+    return result
+
+
+async def get_skill_gap(
+    db: AsyncSession,
+    user_skills: list[str],
+    source: str | None = None,
+) -> dict:
+    key = _cache_key("skill_gap", skills=sorted(user_skills), source=source)
+    cached = await cache_get(key)
+    if cached is not None:
+        return cached
+
+    filters_sql, params = _build_vacancy_filters(source=source)
+
+    total_stmt = text(f"SELECT COUNT(*) FROM vacancies WHERE 1=1 {filters_sql}")
+    total = int((await db.execute(total_stmt, params)).scalar() or 0)
+
+    if not total:
+        return {"total_vacancies": 0, "matched_vacancies": 0, "match_pct": 0.0, "missing_skills": []}
+
+    matched_stmt = text(f"""
+        SELECT COUNT(*) FROM vacancies
+        WHERE 1=1 {filters_sql}
+          AND skills && ARRAY[:user_skills]::text[]
+    """)
+    matched = int((await db.execute(matched_stmt, {**params, "user_skills": user_skills})).scalar() or 0)
+
+    missing_stmt = text(f"""
+        SELECT skill, COUNT(*) AS cnt
+        FROM vacancies, unnest(skills) AS skill
+        WHERE 1=1 {filters_sql}
+          AND skills && ARRAY[:user_skills]::text[]
+          AND NOT (ARRAY[:user_skills]::text[] @> ARRAY[skill])
+          AND skill IS NOT NULL AND skill != ''
+        GROUP BY skill
+        ORDER BY cnt DESC
+        LIMIT 10
+    """)
+    missing_rows = list((await db.execute(missing_stmt, {**params, "user_skills": user_skills})))
+
+    missing_skills = []
+    for r in missing_rows:
+        extra_stmt = text(f"""
+            SELECT COUNT(*) FROM vacancies
+            WHERE 1=1 {filters_sql}
+              AND skills && ARRAY[:new_skill]::text[]
+              AND NOT (skills && ARRAY[:user_skills]::text[])
+        """)
+        extra = int((await db.execute(extra_stmt, {
+            **params,
+            "new_skill": [r.skill],
+            "user_skills": user_skills,
+        })).scalar() or 0)
+        missing_skills.append({"skill": r.skill, "co_occurrence": int(r.cnt), "extra_vacancies": extra})
+
+    result = {
+        "total_vacancies": total,
+        "matched_vacancies": matched,
+        "match_pct": round(matched / total * 100, 1) if total else 0.0,
+        "missing_skills": missing_skills,
+    }
+    await cache_set(key, result, ANALYTICS_CACHE_TTL)
+    return result

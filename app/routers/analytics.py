@@ -8,13 +8,16 @@ from app.deps import CurrentUser, DbDep
 from app.schemas.analytics import (
     CompanyStat,
     LabeledCount,
+    MissingSkill,
     MonthlyTrend,
     RegionStat,
     SalaryBucket,
     SalaryBySkill,
+    SalaryCalcResult,
     SkillCard,
     SkillCompareItem,
     SkillCount,
+    SkillGapResult,
     SkillGroup,
     Summary,
     TrendingSkill,
@@ -26,9 +29,11 @@ from app.services.analytics import (
     get_monthly_trends,
     get_region_stats,
     get_salary_by_skill,
+    get_salary_calc,
     get_salary_histogram,
     get_skill_breakdown,
     get_skill_card,
+    get_skill_gap,
     get_skills_compare,
     get_summary,
     get_top_skills,
@@ -250,3 +255,28 @@ async def export_csv(
         media_type="text/csv",
         headers={"Content-Disposition": "attachment; filename=it_market_kz.csv"},
     )
+
+
+@router.get("/salary-calc", response_model=SalaryCalcResult | None)
+async def salary_calc(
+    db: DbDep,
+    current_user: CurrentUser,
+    skill: str = Query(..., description="Навык / технология"),
+    experience: str | None = Query(default=None),
+    region: str | None = Query(default=None),
+    source: str | None = Query(default=None),
+):
+    return await get_salary_calc(db, skill=skill, source=source, experience=experience, region=region)
+
+
+@router.post("/skill-gap", response_model=SkillGapResult)
+async def skill_gap(
+    db: DbDep,
+    current_user: CurrentUser,
+    skills: list[str],
+    source: str | None = Query(default=None),
+):
+    cleaned = [s.strip() for s in skills if s.strip()]
+    if not cleaned:
+        return SkillGapResult(total_vacancies=0, matched_vacancies=0, match_pct=0.0, missing_skills=[])
+    return await get_skill_gap(db, user_skills=cleaned, source=source)
