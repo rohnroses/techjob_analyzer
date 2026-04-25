@@ -2,7 +2,7 @@ import logging
 import traceback
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, Request, status
 from sqlalchemy import text
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
@@ -63,5 +63,6 @@ async def health():
         logger.warning("Health check: Redis unavailable: %s", e)
         checks["redis"] = "error"
 
-    status = "ok" if all(v == "ok" for v in checks.values()) else "degraded"
-    return {"status": status, **checks}
+    overall = "ok" if all(v == "ok" for v in checks.values()) else "degraded"
+    response_status = status.HTTP_200_OK if overall == "ok" else status.HTTP_503_SERVICE_UNAVAILABLE
+    return JSONResponse(status_code=response_status, content={"status": overall, **checks})

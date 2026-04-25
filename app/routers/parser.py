@@ -7,6 +7,7 @@ from fastapi.responses import StreamingResponse
 from sqlalchemy import desc, select
 
 from app.deps import AdminUser, DbDep
+from app.core.db import SessionLocal
 from app.models import ParseRun
 from app.schemas.parser import ParseRunOut, TriggerResponse
 
@@ -64,7 +65,7 @@ async def trigger_parse(parse_type: str, admin: AdminUser, db: DbDep):
 
 
 @router.get("/runs/{run_id}/stream")
-async def stream_run_status(run_id: str, db: DbDep, admin: AdminUser):
+async def stream_run_status(run_id: str, admin: AdminUser):
     try:
         uid = uuid.UUID(run_id)
     except ValueError:
@@ -74,9 +75,9 @@ async def stream_run_status(run_id: str, db: DbDep, admin: AdminUser):
         elapsed = 0
         try:
             while elapsed < STREAM_TIMEOUT:
-                await db.expire_all()
-                result = await db.execute(select(ParseRun).where(ParseRun.id == uid))
-                run = result.scalar_one_or_none()
+                async with SessionLocal() as db:
+                    result = await db.execute(select(ParseRun).where(ParseRun.id == uid))
+                    run = result.scalar_one_or_none()
 
                 if not run:
                     yield f"data: {json.dumps({'error': 'run not found'})}\n\n"

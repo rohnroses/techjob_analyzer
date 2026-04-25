@@ -1,6 +1,6 @@
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Response, status
 from fastapi.security import OAuth2PasswordRequestForm
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
@@ -8,7 +8,7 @@ from sqlalchemy.exc import IntegrityError
 from app.deps import CurrentUser, DbDep
 from app.models import User
 from app.schemas.auth import RegisterRequest, TokenResponse, UserResponse
-from app.security import create_access_token, hash_password, verify_password
+from app.security import clear_auth_cookie, create_access_token, hash_password, set_auth_cookie, verify_password
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 
@@ -30,14 +30,21 @@ async def register(payload: RegisterRequest, db: DbDep):
 
 
 @router.post("/token", response_model=TokenResponse)
-async def login(form: Annotated[OAuth2PasswordRequestForm, Depends()], db: DbDep):
+async def login(response: Response, form: Annotated[OAuth2PasswordRequestForm, Depends()], db: DbDep):
     result = await db.execute(select(User).where(User.email == form.username))
     user = result.scalar_one_or_none()
     if not user or not verify_password(form.password, user.hashed_password):
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid credentials")
-    return TokenResponse(access_token=create_access_token(user.email))
+    token = create_access_token(user.email)
+    set_auth_cookie(response, token)
+    return TokenResponse(access_token=token)
 
 
 @router.get("/me", response_model=UserResponse)
 async def me(current_user: CurrentUser):
     return current_user
+
+
+@router.post("/logout", status_code=status.HTTP_204_NO_CONTENT)
+async def logout(response: Response):
+    clear_auth_cookie(response)

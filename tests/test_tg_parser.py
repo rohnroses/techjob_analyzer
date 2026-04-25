@@ -1,8 +1,10 @@
-from app.services.tg_parser import (
+from app.services.tg_parser_utils import (
     _fallback_extract_vacancy_data,
+    _is_relevant_tg_vacancy,
     _looks_like_it_vacancy,
     _parse_retry_after_seconds,
 )
+from app.services.vacancy_rules import _is_relevant_vacancy
 
 
 def test_parse_retry_after_seconds_supports_seconds() -> None:
@@ -48,3 +50,24 @@ def test_fallback_rejects_non_it_vacancy() -> None:
 
     assert _looks_like_it_vacancy(text) is False
     assert _fallback_extract_vacancy_data(text) is None
+
+
+def test_hh_relevance_filter_rejects_obvious_non_it_tg_titles() -> None:
+    assert _is_relevant_vacancy("Главный бухгалтер", []) is False
+    assert _is_relevant_vacancy("Менеджер по продажам", []) is False
+    assert _is_relevant_vacancy("Промоутер", []) is False
+
+
+def test_hh_relevance_filter_keeps_it_tg_titles() -> None:
+    assert _is_relevant_vacancy("Backend-разработчик (Python)", ["Python", "FastAPI"]) is True
+    assert _is_relevant_vacancy("Системный администратор", ["Linux"]) is True
+
+
+def test_tg_relevance_filter_rejects_accounting_titles_even_with_erp_skills() -> None:
+    assert _is_relevant_tg_vacancy("Главный бухгалтер", ["1C"]) is False
+    assert _is_relevant_tg_vacancy("Налоговый Бухгалтер", ["SAP"]) is False
+
+
+def test_tg_relevance_filter_keeps_it_specific_titles() -> None:
+    assert _is_relevant_tg_vacancy("Специалист по внедрению Битрикс24", ["Bitrix"]) is True
+    assert _is_relevant_tg_vacancy("Senior AQA", ["QA"]) is True

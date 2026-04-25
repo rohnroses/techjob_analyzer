@@ -1,105 +1,121 @@
-# Tech Job Market Analyzer — Kazakhstan
+# Tech Job Market Analyzer Backend
 
-Веб-приложение для анализа IT-рынка труда Казахстана. Парсит вакансии с hh.kz, строит аналитику по навыкам и зарплатам, отвечает на вопросы через AI.
+FastAPI backend для аналитики IT-рынка Казахстана. Сервис собирает вакансии из `hh.kz` и Telegram, хранит их в PostgreSQL, строит агрегаты по навыкам и зарплатам, а также отдаёт AI-ответы поверх собранных данных.
 
 ## Стек
 
-- **Backend**: FastAPI, SQLAlchemy (async), Alembic, Celery + Redis
-- **Frontend**: Next.js 14, TypeScript, Tailwind CSS, Recharts
-- **БД**: PostgreSQL 16
-- **AI**: Groq API (LLaMA)
-- **Инфра**: Docker Compose
+- Python 3.12
+- FastAPI + Pydantic v2
+- SQLAlchemy async + Alembic
+- PostgreSQL
+- Redis
+- Celery
+- Groq API
+- Telethon
 
-## Быстрый старт
+## Структура
 
-### 1. Клонировать репозиторий
-
-```bash
-git clone https://github.com/rohnroses/techjob_analyzer.git
-cd techjob_analyzer
-```
-
-### 2. Создать `.env`
-
-Получи `.env` файл от автора и положи в корень проекта.  
-Либо скопируй пример и заполни вручную:
-
-```bash
-cp .env.example .env
-```
-
-Обязательно заполнить:
-- `GROQ_API_KEY` — получить на [console.groq.com](https://console.groq.com)
-- `JWT_SECRET` — любая случайная строка (например `openssl rand -hex 32`)
-
-### 3. Запустить
-
-```bash
-docker compose up --build
-```
-
-Первый запуск скачает образы и применит миграции БД автоматически.
-
-| Сервис | URL |
-|---|---|
-| API (FastAPI) | http://localhost:8000 |
-| API docs | http://localhost:8000/docs |
-| Frontend | http://localhost:3000 |
-
-### 4. Запустить фронтенд отдельно (для разработки)
-
-```bash
-cd frontend
-npm install
-npm run dev
-```
-
-## Структура проекта
-
-```
+```text
+diploma/
 ├── app/
-│   ├── main.py           # FastAPI приложение
-│   ├── models/           # SQLAlchemy модели
-│   ├── schemas/          # Pydantic схемы
-│   ├── routers/          # Эндпоинты (auth, parser, analytics, ai)
-│   ├── services/         # Бизнес-логика
-│   └── core/             # БД, кэш, конфиг
-├── alembic/              # Миграции БД
-├── frontend/             # Next.js приложение
-├── headhunter_kz_parser/ # Standalone-скрипт для ручного парсинга
-├── scripts/              # Вспомогательные скрипты
-├── docker-compose.yml
-└── .env.example
+│   ├── core/        # settings, DB, cache, pagination
+│   ├── models/      # SQLAlchemy models
+│   ├── routers/     # auth, parser, analytics, ai, vacancies
+│   ├── schemas/     # Pydantic schemas
+│   ├── services/    # analytics, AI, parsers, shared rules
+│   ├── deps.py
+│   ├── main.py
+│   └── tasks.py
+├── alembic/         # DB migrations
+├── scripts/         # manual scripts
+├── tests/           # pytest suite
+└── pyproject.toml
 ```
 
-## Основные команды
+## Обязательные переменные окружения
+
+Файл `.env` должен лежать в `diploma/`.
+
+Минимальный набор:
+
+```env
+POSTGRES_DSN=postgresql+asyncpg://postgres:postgres@localhost:5432/tech_jobs
+REDIS_URL=redis://localhost:6379/0
+GROQ_API_KEY=...
+JWT_SECRET=...
+```
+
+Дополнительно поддерживаются:
+
+```env
+CORS_ORIGINS=http://localhost:3000,https://stack.kz
+JWT_COOKIE_NAME=access_token
+JWT_COOKIE_SECURE=false
+JWT_COOKIE_SAMESITE=lax
+CURRENCY_USD_TO_KZT=450
+CURRENCY_RUB_TO_KZT=2.2
+TELEGRAM_CHANNELS=@workitkz,@devkz_jobs
+TELEGRAM_API_ID=...
+TELEGRAM_API_HASH=...
+TELEGRAM_SESSION_PATH=/app/data/tg_session
+```
+
+## Локальный запуск без Docker
 
 ```bash
-# Перезапустить только backend
-docker compose up app --build
+cd diploma
+uv sync
+uv run uvicorn app.main:app --reload
+```
 
-# Посмотреть логи
+Отдельно:
+
+```bash
+cd diploma
+uv run celery -A app.tasks worker --loglevel=info
+```
+
+## Запуск через Docker
+
+```bash
+cd diploma
+docker compose up --build
 docker compose logs -f app
-
-# Применить миграции вручную
 docker compose exec app alembic upgrade head
-
-# Создать новую миграцию
-docker compose exec app alembic revision --autogenerate -m "description"
-
-# Остановить всё
 docker compose down
+```
 
-# Остановить и удалить данные БД
-docker compose down -v
+## Полезные команды
+
+```bash
+cd diploma
+uv run pytest
+uv run python scripts/seed_data.py
+docker compose exec app alembic revision --autogenerate -m "describe_change"
 ```
 
 ## API
 
-После запуска интерактивная документация доступна на http://localhost:8000/docs
+После запуска документация доступна по `/docs`.
 
-Основные группы эндпоинтов:
-- `/auth` — регистрация и вход (JWT)
-- `/parser` — запуск парсинга hh.kz
-- `/analytics` — аналитика по навыкам и зарплатам
-- `/ai` — вопросы к AI по рынку труда
+Основные группы маршрутов:
+
+- `/auth` — регистрация, login, logout, текущий пользователь
+- `/parser` — запуск парсеров и статусы прогонов
+- `/analytics` — агрегаты по навыкам, зарплатам, регионам, трендам
+- `/vacancies` — каталог вакансий с фильтрами и пагинацией
+- `/ai` — SSE-чат поверх аналитики
+- `/health` — readiness endpoint с `200` или `503`
+
+## Тесты и верификация
+
+```bash
+cd diploma
+uv run pytest
+```
+
+Если меняется контракт API, нужно дополнительно проверить:
+
+- cookie-based auth flow
+- `/parser/runs/{id}/stream`
+- фронтовый клиент в `frontend/lib/api.ts`
