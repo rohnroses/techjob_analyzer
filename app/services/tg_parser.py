@@ -11,11 +11,12 @@ from groq import RateLimitError
 from telethon import TelegramClient
 
 from app.core.config import settings
-from app.services.hh import SKILL_PATTERNS, _is_relevant_vacancy
+from app.services.vacancy_rules import SKILL_PATTERNS, is_relevant_vacancy
 from app.services.tg_parser_utils import (
     _fallback_extract_vacancy_data,
     _is_relevant_tg_vacancy,
     _looks_like_it_vacancy,
+    _normalize_str,
     _parse_retry_after_seconds,
 )
 

@@ -51,8 +51,9 @@ def shutdown_worker_loop(**kwargs):
 
 
 def _run(coro):
-    loop = _worker_loop or asyncio.get_event_loop()
-    return loop.run_until_complete(coro)
+    if _worker_loop is None:
+        raise RuntimeError("Worker event loop not initialized — _run() called outside a Celery worker process")
+    return _worker_loop.run_until_complete(coro)
 
 
 @celery_app.task(name="app.tasks.run_parse", soft_time_limit=1800, time_limit=2100)
