@@ -16,23 +16,16 @@ RETRY_BACKOFF = [2, 5]  # секунды между попытками 1→2 и 
 from app.services.skill_taxonomy import SKILL_CATEGORY_MAP
 
 INITIAL_STATE_TEMPLATE_ID = "HH-Lux-InitialState"
-HH_SEARCH_BASE = "https://hh.kz"
+HH_SEARCH_BASE = "https://almaty.hh.kz"
 HH_SEARCH_PATH = "/search/vacancy"
 HH_SEARCH_AREA_KAZAKHSTAN = 40
 MAX_PAGES_PER_QUERY = 20
 DETAIL_FETCH_SLEEP_SECONDS = 0.15
+_DETAIL_CACHE_MISS = object()
 
-# Поиск по должностям — полный текст, высокая точность
-ROLE_SEARCH_QUERIES = [
-    "разработчик", "developer", "программист",
-    "data engineer", "data scientist", "data analyst", "аналитик данных",
-    "devops engineer", "devops инженер", "системный администратор",
-    "qa engineer", "qa инженер", "тестировщик",
-    "android разработчик", "ios разработчик", "mobile developer",
-    "1с разработчик", "machine learning engineer", "ml engineer",
-    "системный аналитик", "bi аналитик", "tech lead", "team lead разработки",
-    "solution architect", "cloud engineer", "security engineer",
-]
+
+class HHCaptchaRedirect(RuntimeError):
+    pass
 
 # Поиск по технологиям — только в названии вакансии, без мусора
 TECH_SEARCH_QUERIES = [
@@ -151,17 +144,16 @@ def _extract_initial_state(html: str) -> dict[str, Any]:
     return json.loads(unescape(match.group(1)))
 
 
-async def _fetch_search_state(client: httpx.AsyncClient, query: str, page: int, search_field: str | None = None) -> dict[str, Any]:
+async def _fetch_search_state(client: httpx.AsyncClient, query: str, page: int) -> dict[str, Any]:
     last_exc: Exception | None = None
     for attempt in range(RETRY_ATTEMPTS):
         try:
-            params: dict = {"text": query, "area": HH_SEARCH_AREA_KAZAKHSTAN, "page": page}
-            if search_field:
-                params["search_field"] = search_field
             response = await client.get(
                 f"{HH_SEARCH_BASE}{HH_SEARCH_PATH}",
-                params=params,
+                params={"text": query, "area": HH_SEARCH_AREA_KAZAKHSTAN, "page": page},
             )
+            if "/account/captcha" in str(response.url):
+                raise HHCaptchaRedirect("HH search was redirected to captcha")
             response.raise_for_status()
             return _extract_initial_state(response.text)
         except Exception as exc:
@@ -175,10 +167,19 @@ async def _fetch_search_state(client: httpx.AsyncClient, query: str, page: int, 
 
 async def _fetch_vacancy_detail(client: httpx.AsyncClient, vacancy_url: str) -> dict[str, Any] | None:
     try:
-        response = await client.get(vacancy_url)
+        response = await client.get(vacancy_url, follow_redirects=False)
+        if response.status_code in {301, 302, 303, 307, 308}:
+            location = response.headers.get("location", "")
+            if "/account/captcha" in location:
+                raise HHCaptchaRedirect("HH vacancy detail was redirected to captcha")
+            return None
         response.raise_for_status()
+        if "/account/captcha" in str(response.url):
+            raise HHCaptchaRedirect("HH vacancy detail was redirected to captcha")
         state = _extract_initial_state(response.text)
         return state.get("vacancyView")
+    except HHCaptchaRedirect:
+        raise
     except Exception:
         return None
 
@@ -282,6 +283,10 @@ def parse_vacancy(
 
 async def fetch_all_tech_vacancies() -> list[dict[str, Any]]:
     vacancies_by_id: dict[str, dict[str, Any]] = {}
+    detail_cache: dict[str, dict[str, Any] | None] = {}
+    search_requests = 0
+    detail_requests = 0
+    detail_fetch_blocked = False
 
     headers = {
         "User-Agent": (
@@ -291,17 +296,17 @@ async def fetch_all_tech_vacancies() -> list[dict[str, Any]]:
         "Accept-Language": "ru-RU,ru;q=0.9,en-US;q=0.8,en;q=0.7",
     }
 
-    # (query, search_field) — должностные запросы ищут везде, технологические только в тайтле
-    all_queries = (
-        [(q, None) for q in ROLE_SEARCH_QUERIES] +
-        [(q, "name") for q in TECH_SEARCH_QUERIES]
-    )
-
     async with httpx.AsyncClient(timeout=30, headers=headers, follow_redirects=True) as client:
-        for query, search_field in all_queries:
+        logger.info("HH parse started: %d queries, up to %d pages each", len(TECH_SEARCH_QUERIES), MAX_PAGES_PER_QUERY)
+        for query in TECH_SEARCH_QUERIES:
+            query_started_at = datetime.now()
+            query_pages = 0
+            query_items = 0
             for page in range(MAX_PAGES_PER_QUERY):
+                search_requests += 1
+                query_pages += 1
                 try:
-                    state = await _fetch_search_state(client, query, page, search_field=search_field)
+                    state = await _fetch_search_state(client, query, page)
                 except Exception as exc:
                     logger.error("HH: gave up on query=%r page=%d after %d attempts: %s", query, page, RETRY_ATTEMPTS, exc)
                     break
@@ -310,23 +315,41 @@ async def fetch_all_tech_vacancies() -> list[dict[str, Any]]:
                 items = search_state.get("vacancies") or []
                 if not items:
                     break
+                query_items += len(items)
 
                 for item in items:
                     vacancy_id = str(item.get("vacancyId") or "")
                     if not vacancy_id:
                         continue
 
+                    existing = vacancies_by_id.get(vacancy_id)
                     parsed = parse_vacancy(item, None, query)
                     vacancy_url = ((item.get("links") or {}).get("desktop")) or None
-                    if vacancy_url and _should_fetch_detail(parsed["title"], parsed["skills"], parsed["description"]):
-                        await asyncio.sleep(DETAIL_FETCH_SLEEP_SECONDS)
-                        detail = await _fetch_vacancy_detail(client, vacancy_url)
+                    should_fetch_detail = (
+                        vacancy_url
+                        and _should_fetch_detail(parsed["title"], parsed["skills"], parsed["description"])
+                        and not (existing and existing.get("description"))
+                        and not detail_fetch_blocked
+                    )
+                    if should_fetch_detail:
+                        detail = detail_cache.get(vacancy_id, _DETAIL_CACHE_MISS)
+                        if detail is _DETAIL_CACHE_MISS:
+                            await asyncio.sleep(DETAIL_FETCH_SLEEP_SECONDS)
+                            detail_requests += 1
+                            try:
+                                detail = await _fetch_vacancy_detail(client, vacancy_url)
+                            except HHCaptchaRedirect:
+                                detail_fetch_blocked = True
+                                detail = None
+                                logger.warning(
+                                    "HH blocked vacancy details with captcha; skipping all remaining detail fetches for this run"
+                                )
+                            detail_cache[vacancy_id] = detail
                         if detail:
                             parsed = parse_vacancy(item, detail, query)
                     if not _is_relevant_vacancy(parsed["title"], parsed["skills"]):
                         continue
 
-                    existing = vacancies_by_id.get(vacancy_id)
                     if existing:
                         existing["skills"] = sorted(set((existing.get("skills") or []) + (parsed.get("skills") or [])))
                         if not existing.get("description") and parsed.get("description"):
@@ -348,4 +371,18 @@ async def fetch_all_tech_vacancies() -> list[dict[str, Any]]:
 
                 await asyncio.sleep(0.3)
 
+            logger.info(
+                "HH query finished: query=%r pages=%d items=%d elapsed=%.1fs",
+                query,
+                query_pages,
+                query_items,
+                (datetime.now() - query_started_at).total_seconds(),
+            )
+
+    logger.info(
+        "HH parse finished: unique_vacancies=%d search_requests=%d detail_requests=%d",
+        len(vacancies_by_id),
+        search_requests,
+        detail_requests,
+    )
     return list(vacancies_by_id.values())
