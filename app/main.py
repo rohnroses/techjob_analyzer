@@ -18,6 +18,8 @@ logger = logging.getLogger(__name__)
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    if not settings.JWT_COOKIE_SECURE:
+        logger.warning("JWT_COOKIE_SECURE=False — auth cookies sent over HTTP. Set JWT_COOKIE_SECURE=True in production.")
     yield
     await close_db()
     await close_redis()
@@ -29,8 +31,8 @@ app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.CORS_ORIGINS,
     allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_methods=["GET", "POST"],
+    allow_headers=["Authorization", "Content-Type", "Accept"],
 )
 
 app.include_router(auth.router)

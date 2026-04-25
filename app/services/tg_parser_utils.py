@@ -1,7 +1,7 @@
 import re
 from typing import Any
 
-from app.services.vacancy_rules import SKILL_PATTERNS, _is_relevant_vacancy
+from app.services.vacancy_rules import SKILL_PATTERNS, is_relevant_vacancy
 
 GROQ_RETRY_BUFFER_SECONDS = 1.0
 GROQ_MAX_BACKOFF_SECONDS = 30.0
@@ -170,7 +170,7 @@ def _is_relevant_tg_vacancy(title: str, skills: list[str] | None) -> bool:
         return False
     if not TG_STRICT_TITLE_PATTERN.search(title):
         return False
-    return _is_relevant_vacancy(title, skills or []) or bool(skills)
+    return is_relevant_vacancy(title, skills or []) or bool(skills)
 
 
 def _fallback_extract_vacancy_data(text: str) -> dict[str, Any] | None:

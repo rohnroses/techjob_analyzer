@@ -15,13 +15,13 @@ ANALYTICS_CACHE_TTL = 600  # 10 минут
 
 
 def _salary_case_sql() -> str:
-    usd = settings.CURRENCY_USD_TO_KZT
-    rub = settings.CURRENCY_RUB_TO_KZT
+    usd = float(settings.CURRENCY_USD_TO_KZT)
+    rub = float(settings.CURRENCY_RUB_TO_KZT)
     return f"""
         CASE
             WHEN currency = 'KZT' THEN (COALESCE(salary_from, salary_to) + COALESCE(salary_to, salary_from)) / 2.0
-            WHEN currency = 'USD' THEN (COALESCE(salary_from, salary_to) + COALESCE(salary_to, salary_from)) / 2.0 * {usd}
-            WHEN currency = 'RUR' THEN (COALESCE(salary_from, salary_to) + COALESCE(salary_to, salary_from)) / 2.0 * {rub}
+            WHEN currency = 'USD' THEN (COALESCE(salary_from, salary_to) + COALESCE(salary_to, salary_from)) / 2.0 * {usd:.6f}
+            WHEN currency = 'RUR' THEN (COALESCE(salary_from, salary_to) + COALESCE(salary_to, salary_from)) / 2.0 * {rub:.6f}
             ELSE NULL
         END
     """

@@ -90,7 +90,6 @@ docker compose down
 ```bash
 cd diploma
 uv run pytest
-uv run python scripts/seed_data.py
 docker compose exec app alembic revision --autogenerate -m "describe_change"
 ```
 

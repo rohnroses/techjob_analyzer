@@ -14,7 +14,7 @@ RETRY_ATTEMPTS = 3
 RETRY_BACKOFF = [2, 5]  # секунды между попытками 1→2 и 2→3
 
 from app.services.skill_taxonomy import SKILL_CATEGORY_MAP
-from app.services.vacancy_rules import GENERIC_ONLY_SKILLS, SKILL_PATTERNS, _is_relevant_vacancy
+from app.services.vacancy_rules import GENERIC_ONLY_SKILLS, SKILL_PATTERNS, is_relevant_vacancy
 
 INITIAL_STATE_TEMPLATE_ID = "HH-Lux-InitialState"
 HH_SEARCH_BASE = "https://almaty.hh.kz"
@@ -136,7 +136,7 @@ def _extract_skills(title: str, description: str, source_query: str | None = Non
 def _should_fetch_detail(title: str, skills: list[str], description: str | None) -> bool:
     if description:
         return False
-    if not _is_relevant_vacancy(title, skills):
+    if not is_relevant_vacancy(title, skills):
         return False
     if not skills:
         return True
@@ -240,7 +240,7 @@ async def fetch_all_tech_vacancies() -> list[dict[str, Any]]:
                             detail_cache[vacancy_id] = detail
                         if detail:
                             parsed = parse_vacancy(item, detail, query)
-                    if not _is_relevant_vacancy(parsed["title"], parsed["skills"]):
+                    if not is_relevant_vacancy(parsed["title"], parsed["skills"]):
                         continue
 
                     if existing:

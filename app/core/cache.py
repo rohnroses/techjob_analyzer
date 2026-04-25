@@ -47,6 +47,14 @@ async def cache_clear_pattern(pattern: str) -> None:
             break
 
 
+async def is_rate_limited(key: str, limit: int, window_seconds: int) -> bool:
+    redis = get_redis()
+    count = await redis.incr(key)
+    if count == 1:
+        await redis.expire(key, window_seconds)
+    return count > limit
+
+
 async def cache_get_or_set(key: str, fn, ttl: int = 300) -> Any:
     cached = await cache_get(key)
     if cached is not None:

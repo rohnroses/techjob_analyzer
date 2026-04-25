@@ -1,13 +1,14 @@
 import json
 import logging
 
-from fastapi import APIRouter
+from fastapi import APIRouter, HTTPException, status
 from fastapi.responses import StreamingResponse
 from groq import RateLimitError
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 logger = logging.getLogger(__name__)
 
+from app.core.cache import is_rate_limited
 from app.deps import CurrentUser, DbDep
 from app.services.ai import stream_answer
 
@@ -17,12 +18,18 @@ CHART_SENTINEL = "\x00CHART\x00"
 
 
 class ChatRequest(BaseModel):
-    question: str
-    source: str = "all"
+    question: str = Field(..., min_length=1, max_length=2000)
+    source: str = Field("all", pattern="^(all|hh|telegram)$")
 
 
 @router.post("/chat")
 async def chat(payload: ChatRequest, db: DbDep, current_user: CurrentUser):
+    rate_key = f"rate_limit:ai_chat:{current_user.id}"
+    if await is_rate_limited(rate_key, limit=10, window_seconds=60):
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Слишком много запросов. Подождите минуту.",
+        )
     async def generator():
         chart_json: str | None = None
 

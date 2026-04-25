@@ -103,7 +103,7 @@ GENERIC_ONLY_SKILLS = {
 }
 
 
-def _is_relevant_vacancy(title: str, skills: list[str]) -> bool:
+def is_relevant_vacancy(title: str, skills: list[str]) -> bool:
     if NON_IT_TITLE_PATTERN.search(title):
         return False
     if any(skill in SKILL_CATEGORY_MAP for skill in skills):
