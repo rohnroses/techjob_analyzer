@@ -302,6 +302,7 @@ async def _parse_tg(run_id: UUID | None = None):
     try:
         vacancies = await fetch_tg_vacancies()
         await _upsert_vacancies(vacancies)
+        await _soft_delete_irrelevant_tg_vacancies()
         await _finish_parse_run(run_id, status="done", vacancies_fetched=len(vacancies))
     except Exception as e:
         await _finish_parse_run(run_id, status="failed", error=str(e))
@@ -342,6 +343,34 @@ async def _soft_delete_closed_hh_vacancies(fresh_hh_ids: set[str]) -> None:
             )
             await db.commit()
             logger.info("Soft-deleted %d closed HH vacancies", len(to_close))
+
+
+async def _soft_delete_irrelevant_tg_vacancies() -> None:
+    from app.core.db import CelerySessionLocal as SessionLocal
+    from app.models.vacancy import Vacancy
+    from app.services.tg_parser import _is_relevant_tg_vacancy
+
+    now = datetime.now(timezone.utc)
+
+    async with SessionLocal() as db:
+        rows = await db.execute(
+            select(Vacancy.id, Vacancy.title, Vacancy.skills).where(
+                Vacancy.source == "telegram",
+                Vacancy.deleted_at.is_(None),
+            )
+        )
+        to_close = [
+            row.id
+            for row in rows
+            if not _is_relevant_tg_vacancy(row.title or "", list(row.skills or []))
+        ]
+        if to_close:
+            await db.execute(
+                update(Vacancy).where(Vacancy.id.in_(to_close)).values(deleted_at=now)
+            )
+            await db.commit()
+            await cache_clear_pattern("analytics:*")
+            logger.info("Soft-deleted %d irrelevant Telegram vacancies", len(to_close))
 
 
 async def _cleanup_old_vacancies() -> int:
