@@ -30,10 +30,20 @@ class HHCaptchaRedirect(RuntimeError):
 
 # Поиск по технологиям — только в названии вакансии, без мусора
 TECH_SEARCH_QUERIES = [
-    "Python", "JavaScript", "Java", "Go", "C++", "C#", "PHP",
-    "React", "Vue", "Angular", "Node.js", "Django", "FastAPI",
-    "DevOps", "Docker", "Kubernetes", "Data Science",
-    "Machine Learning", "QA", "Android", "iOS", "1C",
+    # Languages
+    "Python", "JavaScript", "TypeScript", "Java", "Go", "Kotlin",
+    "Swift", "C++", "C#", ".NET", "PHP", "Ruby", "Rust", "1C",
+    # Frameworks & platforms
+    "Django", "FastAPI", "Spring Boot", "React", "Vue", "Angular",
+    "Node.js", "React Native", "Next.js", "GraphQL", "Bitrix",
+    # Data
+    "Data Science", "Machine Learning", "Data Engineering",
+    "PostgreSQL", "Redis", "Kafka",
+    # Infrastructure
+    "DevOps", "Docker", "Kubernetes", "AWS", "Terraform", "Linux",
+    # Roles
+    "QA", "Android", "iOS", "Unity", "SAP",
+    "Системный аналитик", "Бизнес-аналитик",
 ]
 
 

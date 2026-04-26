@@ -35,8 +35,11 @@ def _build_vacancy_filters(
     category: str | None = None,
     experience: str | None = None,
     employment: str | None = None,
+    include_deleted: bool = False,
 ) -> tuple[str, dict]:
-    clauses: list[str] = ["AND deleted_at IS NULL"]
+    # Trend/historical queries pass include_deleted=True so soft-deleted vacancies
+    # stay in the analysis after their 60-day TTL expires.
+    clauses: list[str] = [] if include_deleted else ["AND deleted_at IS NULL"]
     params: dict = {}
 
     if source and source != "all":
@@ -257,6 +260,7 @@ async def get_monthly_trends(
         category=category,
         experience=experience,
         employment=employment,
+        include_deleted=True,
     )
     stmt = text(f"""
         SELECT
@@ -599,7 +603,7 @@ async def get_trending_skills(
     if cached is not None:
         return cached
 
-    filters_sql, params = _build_vacancy_filters(source=source)
+    filters_sql, params = _build_vacancy_filters(source=source, include_deleted=True)
     stmt = text(f"""
         WITH counts AS (
             SELECT

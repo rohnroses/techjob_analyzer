@@ -84,6 +84,12 @@ scripts/
   init_tg_session.py  Interactive Telethon session bootstrap
 ```
 
+## Working Style
+
+- **Do everything yourself.** Run migrations, builds, checks — never leave manual steps for the user. The user only reviews the result.
+- After any DB schema change: immediately run `docker compose exec app alembic upgrade head`.
+- After code changes: run type checks / linters / tests as applicable.
+
 ## Notes
 
 - `hh.py` scrapes HTML (not the official HH API) — extracts JSON from `<template id="HH-Lux-InitialState">`. Fragile to site changes.
