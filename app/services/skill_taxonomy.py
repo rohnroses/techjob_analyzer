@@ -1,14 +1,12 @@
 SKILL_CATEGORY_LABELS = {
     "languages": "Языки",
-    "backend_frameworks": "Бэкенд-фреймворки",
-    "frontend_frameworks": "Фронтенд-фреймворки",
+    "frameworks": "Фреймворки",
     "data": "Данные",
     "infrastructure": "Инфраструктура",
     "specializations": "Специализации",
 }
 
 SKILL_CATEGORY_MAP = {
-    # Languages
     "Python": "languages",
     "JavaScript": "languages",
     "TypeScript": "languages",
@@ -22,19 +20,16 @@ SKILL_CATEGORY_MAP = {
     "Ruby": "languages",
     "Rust": "languages",
     "1C": "languages",
-    # Backend frameworks & runtimes
-    "Django": "backend_frameworks",
-    "FastAPI": "backend_frameworks",
-    "Spring Boot": "backend_frameworks",
-    "Node.js": "backend_frameworks",
-    "GraphQL": "backend_frameworks",
-    # Frontend frameworks & libraries
-    "React": "frontend_frameworks",
-    "Vue": "frontend_frameworks",
-    "Angular": "frontend_frameworks",
-    "React Native": "frontend_frameworks",
-    "Next.js": "frontend_frameworks",
-    # Data
+    "Django": "frameworks",
+    "FastAPI": "frameworks",
+    "React": "frameworks",
+    "Vue": "frameworks",
+    "Angular": "frameworks",
+    "Node.js": "frameworks",
+    "Spring Boot": "frameworks",
+    "React Native": "frameworks",
+    "Next.js": "frameworks",
+    "GraphQL": "frameworks",
     "SQL": "data",
     "PostgreSQL": "data",
     "Redis": "data",
@@ -44,13 +39,11 @@ SKILL_CATEGORY_MAP = {
     "Data Engineering": "data",
     "BI": "data",
     "Data Analytics": "data",
-    # Infrastructure
     "Docker": "infrastructure",
     "Kubernetes": "infrastructure",
     "AWS": "infrastructure",
     "Terraform": "infrastructure",
     "Linux": "infrastructure",
-    # Specializations / roles
     "Backend": "specializations",
     "Frontend": "specializations",
     "fullstack": "specializations",
@@ -67,14 +60,7 @@ SKILL_CATEGORY_MAP = {
     "Unity": "specializations",
 }
 
-CATEGORY_ORDER = [
-    "languages",
-    "backend_frameworks",
-    "frontend_frameworks",
-    "data",
-    "infrastructure",
-    "specializations",
-]
+CATEGORY_ORDER = ["languages", "frameworks", "data", "infrastructure", "specializations"]
 
 
 def get_skill_category(skill: str) -> str | None:
@@ -82,4 +68,4 @@ def get_skill_category(skill: str) -> str | None:
 
 
 def get_category_skills(category: str) -> list[str]:
-    return [skill for skill, cat in SKILL_CATEGORY_MAP.items() if cat == category]
+    return [skill for skill, skill_category in SKILL_CATEGORY_MAP.items() if skill_category == category]
