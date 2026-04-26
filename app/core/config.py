@@ -23,7 +23,10 @@ class Settings(BaseSettings):
     JWT_COOKIE_SAMESITE: str = "lax"
     JWT_COOKIE_DOMAIN: str | None = None
 
-    CORS_ORIGINS: Annotated[list[str], NoDecode] = ["http://localhost:3000"]
+    CORS_ORIGINS: Annotated[list[str], NoDecode] = [
+        "http://localhost:3000",
+        "https://jai.montegroup.kz",
+    ]
     CURRENCY_USD_TO_KZT: float = 450.0
     CURRENCY_RUB_TO_KZT: float = 2.2
 
