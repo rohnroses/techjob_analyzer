@@ -6,7 +6,7 @@ from sqlalchemy.ext.asyncio import create_async_engine
 
 from app.core.config import settings
 from app.models import Base
-from app.models import ParseRun, User, Vacancy  # noqa: F401 — registers models with Base.metadata
+from app.models import ParseRun, User, UserProfile, Vacancy  # noqa: F401 — registers models with Base.metadata
 
 config = context.config
 if config.config_file_name:

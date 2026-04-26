@@ -10,7 +10,7 @@ from fastapi.responses import JSONResponse
 from app.core.config import settings
 from app.core.cache import close_redis, get_redis
 from app.core.db import close_db, engine
-from app.routers import ai, analytics, auth, parser, vacancies
+from app.routers import ai, analytics, auth, parser, profile, vacancies
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
@@ -40,6 +40,7 @@ app.include_router(parser.router)
 app.include_router(analytics.router)
 app.include_router(ai.router)
 app.include_router(vacancies.router)
+app.include_router(profile.router)
 
 
 @app.exception_handler(Exception)
