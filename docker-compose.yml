@@ -3,10 +3,11 @@ name: tech-job-analyzer
 services:
   app:
     build: .
-    image: tech-job-analyzer-app
+    image: ${APP_IMAGE:-tech-job-analyzer-app:latest}
     container_name: tja-app
+    restart: unless-stopped
     ports:
-      - "8000:8000"
+      - "8008:8008"
     env_file: .env
     environment:
       PYTHONPATH: /app
@@ -16,14 +17,13 @@ services:
       redis:
         condition: service_healthy
     volumes:
-      - .:/app
-      - app_venv:/app/.venv
       - tg_session:/app/data
-    command: sh -c "uv sync --frozen --no-dev && uv run alembic upgrade head && uv run python -m uvicorn app.main:app --host 0.0.0.0 --port 8000"
+    command: python -m uvicorn app.main:app --host 0.0.0.0 --port 8008
 
   celery_worker:
-    image: tech-job-analyzer-app
+    image: ${APP_IMAGE:-tech-job-analyzer-app:latest}
     container_name: tja-celery-worker
+    restart: unless-stopped
     env_file: .env
     environment:
       PYTHONPATH: /app
@@ -35,14 +35,13 @@ services:
       redis:
         condition: service_healthy
     volumes:
-      - .:/app
-      - app_venv:/app/.venv
       - tg_session:/app/data
-    command: sh -c "uv sync --frozen --no-dev && uv run python -m celery -A app.tasks worker --loglevel=info"
+    command: python -m celery -A app.tasks worker --loglevel=info
 
   celery_beat:
-    image: tech-job-analyzer-app
+    image: ${APP_IMAGE:-tech-job-analyzer-app:latest}
     container_name: tja-celery-beat
+    restart: unless-stopped
     env_file: .env
     environment:
       PYTHONPATH: /app
@@ -53,14 +52,12 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
-    volumes:
-      - .:/app
-      - app_venv:/app/.venv
-    command: sh -c "uv sync --frozen --no-dev && uv run python -m celery -A app.tasks beat --loglevel=info"
+    command: python -m celery -A app.tasks beat --loglevel=info
 
   db:
     image: postgres:16-alpine
     container_name: tja-db
+    restart: unless-stopped
     env_file: .env
     volumes:
       - pgdata:/var/lib/postgresql/data
@@ -73,6 +70,7 @@ services:
   redis:
     image: redis:7-alpine
     container_name: tja-redis
+    restart: unless-stopped
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 5s
@@ -80,6 +78,5 @@ services:
       retries: 5
 
 volumes:
-  app_venv:
   pgdata:
   tg_session:
