@@ -12,8 +12,9 @@ SHORT_LIST_LIMIT = 6
 
 CATEGORY_HINTS = {
     "languages": ["язык", "языки", "language", "languages"],
-    "frameworks": ["фреймворк", "framework", "frameworks", "fastapi", "django", "react", "vue", "angular", "node.js", "next.js"],
-    "data": ["data", "данн", "ml", "machine learning", "analytics", "analytics", "bi", "sql", "postgres", "redis", "kafka"],
+    "backend_frameworks": ["бэкенд фреймворк", "backend framework", "backend frameworks", "серверный фреймворк", "fastapi", "django", "spring boot", "node.js", "graphql"],
+    "frontend_frameworks": ["фронтенд фреймворк", "frontend framework", "frontend frameworks", "react", "vue", "angular", "next.js", "react native"],
+    "data": ["data", "данн", "ml", "machine learning", "analytics", "bi", "sql", "postgres", "redis", "kafka"],
     "infrastructure": ["infra", "инфра", "devops tools", "docker", "kubernetes", "aws", "terraform", "linux"],
     "specializations": ["роль", "roles", "specialization", "specializations", "backend", "frontend", "fullstack", "qa", "devops", "android", "ios"],
 }
