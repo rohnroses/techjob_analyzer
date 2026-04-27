@@ -26,6 +26,46 @@ TRACKED_SKILLS = [
     "Terraform", "Linux", "Backend", "Frontend", "Fullstack", "QA", "DevOps", "Android", "iOS",
 ]
 
+# Cyrillic transliterations for each tracked skill.
+# Used by _detect_mentioned_skills to recognise skill names written in Russian.
+CYRILLIC_SKILL_ALIASES: dict[str, list[str]] = {
+    "Python": ["питон", "пайтон"],
+    "JavaScript": ["джаваскрипт", "жаваскрипт", "джс"],
+    "TypeScript": ["тайпскрипт", "тс"],
+    "Java": ["джава"],
+    "Kotlin": ["котлин"],
+    "Swift": ["свифт"],
+    "PHP": ["пхп"],
+    "Django": ["джанго"],
+    "FastAPI": ["фастапи", "фаст апи"],
+    "React": ["реакт"],
+    "Vue": ["вью", "вю"],
+    "Angular": ["ангуляр"],
+    "Node.js": ["нода", "ноджс"],
+    "Next.js": ["некст", "некстжс"],
+    "Spring Boot": ["спринг", "спринг бут"],
+    "React Native": ["реакт натив"],
+    "SQL": ["скл", "сиквел"],
+    "PostgreSQL": ["постгрес", "постгресскл"],
+    "Redis": ["редис"],
+    "Kafka": ["кафка"],
+    "Data Science": ["дата сайенс"],
+    "Machine Learning": ["машинное обучение", "мл"],
+    "Data Engineering": ["дата инжиниринг"],
+    "Data Analytics": ["дата аналитика"],
+    "Docker": ["докер"],
+    "Kubernetes": ["кубернетес", "кубер"],
+    "AWS": ["авс"],
+    "Terraform": ["терраформ"],
+    "Linux": ["линукс"],
+    "Backend": ["бэкенд", "бекенд"],
+    "Frontend": ["фронтенд", "фронт"],
+    "Fullstack": ["фуллстек", "фулл стек"],
+    "DevOps": ["девопс"],
+    "Android": ["андроид"],
+    "iOS": ["айос"],
+}
+
 EXPERIENCE_KEYWORDS = {
     "noExperience": ["без опыта", "intern", "internship", "стажер", "стажёр", "junior"],
     "between1And3": ["1-3", "1–3", "middle", "мидл", "middle+"],

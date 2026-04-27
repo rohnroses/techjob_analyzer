@@ -3,7 +3,7 @@ import re
 from app.services.analytics import get_region_stats
 from app.services.skill_taxonomy import CATEGORY_ORDER, SKILL_CATEGORY_LABELS
 
-from ._client import CATEGORY_HINTS, EMPLOYMENT_KEYWORDS, EXPERIENCE_KEYWORDS, REGION_ALIASES, TRACKED_SKILLS
+from ._client import CATEGORY_HINTS, CYRILLIC_SKILL_ALIASES, EMPLOYMENT_KEYWORDS, EXPERIENCE_KEYWORDS, REGION_ALIASES, TRACKED_SKILLS
 
 
 def _detect_mentioned_skills(question: str) -> list[str]:
@@ -14,6 +14,12 @@ def _detect_mentioned_skills(question: str) -> list[str]:
         pattern = rf"(?<![a-zа-я0-9]){token}(?![a-zа-я0-9])"
         if re.search(pattern, q):
             found.append(skill)
+            continue
+        for alias in CYRILLIC_SKILL_ALIASES.get(skill, []):
+            alias_token = re.escape(alias.lower())
+            if re.search(rf"(?<![a-zа-я0-9]){alias_token}(?![a-zа-я0-9])", q):
+                found.append(skill)
+                break
     return found
 
 
