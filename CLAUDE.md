@@ -4,6 +4,8 @@
 
 **IT Labor Market Analyzer for Kazakhstan** — monolithic FastAPI app that scrapes IT vacancies from hh.kz (HTML scraper) and Telegram channels, stores them in PostgreSQL, and serves aggregated analytics + AI-powered insights via Groq LLaMA.
 
+##
+
 ## Architecture
 
 Single service on port **8000**, backed by PostgreSQL and Redis. Celery workers handle async parsing.
